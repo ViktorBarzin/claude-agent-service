@@ -23,3 +23,7 @@ steps:
       # untrusted input.
       - "kubectl -n claude-agent set image deployment/claude-agent-restricted claude-agent-service=${IMAGE_NAME}:${IMAGE_TAG} git-init=${IMAGE_NAME}:${IMAGE_TAG} seed-agents=${IMAGE_NAME}:${IMAGE_TAG}"
       - "kubectl -n claude-agent rollout status deployment/claude-agent-restricted --timeout=300s"
+      # claude-agent-error-runner (infra stacks/claude-agent-service/error_runner.tf)
+      # runs the fixer's error playbook with a token that pushes only to app repos.
+      - "kubectl -n claude-agent set image deployment/claude-agent-error-runner claude-agent-service=${IMAGE_NAME}:${IMAGE_TAG} git-init=${IMAGE_NAME}:${IMAGE_TAG}"
+      - "kubectl -n claude-agent rollout status deployment/claude-agent-error-runner --timeout=300s"
