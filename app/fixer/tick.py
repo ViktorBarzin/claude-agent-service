@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 
 from app.afk.ci_watcher import StageResult  # noqa: F401  (documents the CI contract)
-from app.afk import run_state_machine
+from app.afk import dispatch_policy, run_state_machine
 from app.afk.notifier import KIND_NEEDS_HUMAN, Notifier
 from app.afk.phase_checklist import FIXER_LABELS
 from app.afk.poller import Poller
@@ -74,15 +74,21 @@ class ServiceJobs:
             raw = resp.read()
             return json.loads(raw) if raw else {}
 
-    def submit(self, prompt: str, issue: str = "", agent: str | None = None) -> str:
-        payload: dict = {"prompt": prompt, "agent": agent or self._agent,
+    def submit(self, prompt: str, issue: str = "", agent: str | None = None,
+               *, timeout_seconds: int | None = None) -> str:
+        """Start a job. ``agent`` of ``None`` is this client's default agent;
+        ``profiles.NO_AGENT`` runs the CLI with none. ``timeout_seconds``
+        overrides the configured ceiling for this one job."""
+        payload: dict = {"prompt": prompt,
+                         "agent": self._agent if agent is None else agent,
                          "metadata": {"source": "fixer-tick", "issue": issue}}
         # Omit the ceilings entirely when unset, so the service's own optional
         # defaults apply rather than a value invented here.
         if self._cfg.max_budget_usd is not None:
             payload["max_budget_usd"] = self._cfg.max_budget_usd
-        if self._cfg.timeout_seconds is not None:
-            payload["timeout_seconds"] = self._cfg.timeout_seconds
+        timeout = timeout_seconds if timeout_seconds is not None else self._cfg.timeout_seconds
+        if timeout is not None:
+            payload["timeout_seconds"] = timeout
         return str(self._call("POST", "/execute", payload).get("job_id") or "")
 
     def fetch(self, job_id: str) -> dict | None:
@@ -117,10 +123,21 @@ class FixerDispatcher:
     """
 
     def __init__(self, inner: ExecuteClient, forgejo: ForgejoClient,
-                 cfg: fixer_config.FixerConfig):
+                 cfg: fixer_config.FixerConfig, error_runner: ExecuteClient | None = None):
         self._inner = inner
         self._forgejo = forgejo
         self._cfg = cfg
+        # The restricted runner, for error playbook runs; ``None`` when it is not
+        # configured, in which case such a run is refused rather than run here.
+        self._error_runner = error_runner
+
+    def runner(self, name: str):
+        """The job client for runner ``name``: what to poll a job's state on."""
+        if name == profiles.RUNNER_MAIN:
+            return self
+        if self._error_runner is None:
+            raise RuntimeError(f"runner {name!r} is not configured")
+        return self._error_runner
 
     def dispatch(self, repo: str, issue: int, prompt: str,
                  *, kind: str = "first") -> str:
@@ -134,33 +151,40 @@ class FixerDispatcher:
         this issue" to a turn that is mid-chain loses everything its predecessor
         established.
         """
-        self._inner.label = f"{repo}#{issue}"
-        profile = profiles.profile_for(repo, self._cfg)
         issue_obj = self._forgejo.get_issue(repo, issue)
+        labels = [str((x or {}).get("name") or "") for x in issue_obj.get("labels") or []]
+        profile = profiles.match(repo, labels, self._cfg)
         common = dict(
             owner=self._cfg.owner, repo=repo, number=issue,
             title=str(issue_obj.get("title") or ""),
             issue_url=self._cfg.issue_url(repo, issue),
         )
+        body = str(issue_obj.get("body") or "")
         if kind == "first":
-            own = profiles.first_turn(profile, **common)
+            own = profiles.first_turn(profile, **common, cfg=self._cfg, issue_body=body)
         elif kind == "fix_forward":
             bodies = [str(c.get("body") or "")
                       for c in self._forgejo.list_comments(repo, issue)]
             record = latest_record(bodies) or RunRecord(job_id="", started_at=0.0)
             own = profiles.fix_forward_turn(profile, **common, record=record)
         elif kind == "redispatch":
-            own = profiles.redispatch_turn(profile, **common)
+            own = profiles.redispatch_turn(profile, **common, cfg=self._cfg, issue_body=body)
         else:
             raise ValueError(f"unknown dispatch kind {kind!r}")
-        if profile.agent is None:
-            job_id = self._inner.dispatch(repo, issue, own)
+        if profile.runner == profiles.RUNNER_RESTRICTED:
+            if self._error_runner is None:
+                raise RuntimeError(f"{repo}#{issue} needs the error runner, "
+                                   "which is not configured")
+            self._error_runner.label = f"{repo}#{issue}"
+            job_id = self._error_runner.dispatch(repo, issue, own, agent=profile.agent)
         else:
-            job_id = self._inner.dispatch(repo, issue, own, agent=profile.agent)
+            self._inner.label = f"{repo}#{issue}"
+            if profile.agent is None:
+                job_id = self._inner.dispatch(repo, issue, own)
+            else:
+                job_id = self._inner.dispatch(repo, issue, own, agent=profile.agent)
         if kind == "first":
             # After the submission, so a failed one leaves the issue as it was.
-            labels = [str((x or {}).get("name") or "")
-                      for x in issue_obj.get("labels") or []]
             profiles.clear_on_approval(self._forgejo, profile, repo, issue, labels)
         return job_id
 
@@ -180,7 +204,18 @@ def build(cfg: fixer_config.FixerConfig, service_url: str, service_token: str):
         profiles.RepoTrackers(forgejo, cfg), forgejo, cfg.bot_actor,
     )
     jobs = ServiceJobs(service_url, service_token, cfg.agent, cfg)
-    dispatcher = FixerDispatcher(ExecuteClient(jobs.submit, jobs.fetch), forgejo, cfg)
+    error_runner = None
+    if cfg.error_runner_configured:
+        error_jobs = ServiceJobs(cfg.error_runner_url, cfg.error_runner_token,
+                                 profiles.NO_AGENT, cfg)
+
+        def error_submit(prompt: str, label: str = "", agent: str | None = None) -> str:
+            return error_jobs.submit(prompt, label, agent,
+                                     timeout_seconds=cfg.error_timeout_seconds)
+
+        error_runner = ExecuteClient(error_submit, error_jobs.fetch)
+    dispatcher = FixerDispatcher(ExecuteClient(jobs.submit, jobs.fetch), forgejo, cfg,
+                                 error_runner)
     notifier = Notifier(
         ntfy.make_sender(cfg.ntfy_url, cfg.ntfy_topic, cfg.ntfy_token),
         base_url=f"{cfg.forgejo_web.rstrip('/')}/{cfg.owner}",
@@ -190,10 +225,19 @@ def build(cfg: fixer_config.FixerConfig, service_url: str, service_token: str):
 
 
 def drain(tracker, dispatcher, forgejo, loop_cfg: Config, cfg) -> int:
-    """Start the best queued ``broken`` issue, if the repo is free. Returns the count."""
-    result = Poller(tracker, dispatcher).run_once(loop_cfg)
+    """Start the best queued issue per free repo, within the cross-repo cap.
+
+    The poller reports the repos already in flight; with one run per repo that
+    is the number of runs, so the cap leaves ``max_runs`` minus that many slots.
+    """
+    def capped(issues, config, in_flight):
+        return dispatch_policy.select_dispatchable(
+            issues, config, in_flight, max_total=max(0, cfg.max_runs - len(in_flight)))
+
+    result = Poller(tracker, dispatcher, dispatch=capped).run_once(loop_cfg)
     for started in result.dispatched:
-        record = RunRecord(job_id=started.thread_id, started_at=time.time())
+        runner = profiles.match(started.issue.repo, started.issue.labels, cfg).runner
+        record = RunRecord(job_id=started.thread_id, started_at=time.time(), runner=runner)
         _write_footer(forgejo, started.issue.repo, started.issue.number, record)
         log.info("drained %s#%s -> job %s (%s)", started.issue.repo,
                  started.issue.number, started.thread_id, started.reason)
@@ -246,7 +290,7 @@ def watch(forgejo, tracker, dispatcher, notifier, loop_cfg: Config, cfg) -> list
     )
     lines: list[str] = []
     for repo in loop_cfg.allowlist:
-        if profiles.profile_for(repo, cfg).ci_mode == profiles.CI_NONE:
+        if not profiles.repo_follows_ci(repo, cfg):
             lines.extend(_watch_run_end(forgejo, dispatcher, notifier, loop_cfg, cfg, repo))
             continue
         for raw in forgejo.list_issues(repo, loop_cfg.in_progress_label):
@@ -340,8 +384,10 @@ def _watch_run_end(forgejo, dispatcher, notifier, loop_cfg: Config, cfg,
             _hand_over_orphan(forgejo, repo, number, loop_cfg, cfg)
             lines.append(f"{repo}#{number}: orphaned, escalated")
             continue
+        labels = _labels_of(raw)
+        profile = profiles.match(repo, labels, cfg)
         state = RunState(
-            thread_status=_turn_status(dispatcher, record.job_id),
+            thread_status=_turn_status(dispatcher, record.job_id, record.runner),
             ci_status=None,
             pushed=False,
             fix_forward_attempts=record.fix_forward_attempts,
@@ -349,8 +395,14 @@ def _watch_run_end(forgejo, dispatcher, notifier, loop_cfg: Config, cfg,
             redispatch_attempts=record.redispatch_attempts,
         )
         action = run_state_machine.next_action(state, loop_cfg)
-        shipped = _fix_shipped_since(comments, cfg.bot_actor, record.started_at)
-        if action is Action.REDISPATCH and not shipped:
+        shipped = _fix_shipped_since(comments, profile.run_login or cfg.bot_actor,
+                                     record.started_at)
+        # A restart goes where the run was, under the profile that started it. If
+        # the labels no longer select a profile on that runner (a person took the
+        # trigger label off mid-run), the run ends here instead of restarting
+        # somewhere else.
+        restartable = profiles.selects(profile, labels) and profile.runner == record.runner
+        if action is Action.REDISPATCH and not shipped and restartable:
             new_job = dispatcher.dispatch(repo, number, "", kind="redispatch")
             _persist(forgejo, repo, number, record,
                      TickResult(action=Action.REDISPATCH, terminal=False, thread_id=new_job,
@@ -369,7 +421,7 @@ def _watch_run_end(forgejo, dispatcher, notifier, loop_cfg: Config, cfg,
         number = int(raw.get("number") or 0)
         record = latest_record([str(c.get("body") or "")
                                 for c in forgejo.list_comments(repo, number)])
-        if record is not None and _turn_status(dispatcher, record.job_id) in (
+        if record is not None and _turn_status(dispatcher, record.job_id, record.runner) in (
                 None, ThreadStatus.RUNNING):
             continue
         forgejo.remove_label(repo, number, loop_cfg.in_progress_label)
@@ -377,12 +429,27 @@ def _watch_run_end(forgejo, dispatcher, notifier, loop_cfg: Config, cfg,
     return lines
 
 
-def _turn_status(dispatcher, job_id: str):
+def _labels_of(raw: dict) -> list[str]:
+    return [str(lbl.get("name")) for lbl in raw.get("labels") or [] if lbl.get("name")]
+
+
+def _turn_status(dispatcher, job_id: str, runner: str = profiles.RUNNER_MAIN):
     """The job's turn as a ``ThreadStatus``, or ``None`` when the runner could
-    not say (which the state machine reads as "keep waiting")."""
-    dispatcher.track(job_id)
+    not say (which the state machine reads as "keep waiting").
+
+    The job is asked of the runner that holds it: a restricted job's id means
+    nothing to this pod's runner, which would call it vanished.
+    """
+    try:
+        source = dispatcher if runner == profiles.RUNNER_MAIN else dispatcher.runner(runner)
+    except RuntimeError as exc:
+        # Unconfigured since the run started. Waiting keeps the lock, which is
+        # the safe side; the log says why, every tick.
+        log.warning("cannot ask about job %s: %s", job_id, exc)
+        return None
+    source.track(job_id)
     state = next((t.get("latestTurn", {}).get("state")
-                  for t in dispatcher.snapshot().get("threads", [])
+                  for t in source.snapshot().get("threads", [])
                   if t.get("id") == job_id), None)
     return thread_status_for(state)
 
@@ -521,6 +588,7 @@ def _persist(forgejo, repo: str, number: int, record: RunRecord, result, commit,
         redispatch_attempts=redispatches,
         chain_parent=record.chain_parent,
         notes=record.notes,
+        runner=record.runner,
     )
     forgejo.comment(repo, number, render_comment(visible, updated))
 

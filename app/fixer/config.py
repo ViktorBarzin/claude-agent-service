@@ -39,6 +39,16 @@ ENV_NTFY_TOPIC = "FIXER_NTFY_TOPIC"
 ENV_NTFY_TOKEN = "FIXER_NTFY_TOKEN"
 ENV_MAX_BUDGET_USD = "FIXER_MAX_BUDGET_USD"
 ENV_TIMEOUT_SECONDS = "FIXER_TIMEOUT_SECONDS"
+#: The service an error playbook run goes to, and the bearer token it takes.
+#: Empty means "not configured": an Error issue is then refused, not run here.
+ENV_ERROR_RUNNER_URL = "FIXER_ERROR_RUNNER_URL"
+ENV_ERROR_RUNNER_TOKEN = "FIXER_ERROR_RUNNER_TOKEN"
+ENV_ERROR_TIMEOUT_SECONDS = "FIXER_ERROR_TIMEOUT_SECONDS"
+ENV_ERROR_BOT = "FIXER_ERROR_BOT"
+ENV_ERROR_FIXER = "FIXER_ERROR_FIXER"
+ENV_GLITCHTIP_URL = "GLITCHTIP_URL"
+#: At most this many fixer runs at once, across every repo.
+ENV_MAX_RUNS = "FIXER_MAX_RUNS"
 
 DEFAULT_FORGEJO_API = "https://forgejo.viktorbarzin.me/api/v1"
 DEFAULT_FORGEJO_WEB = "https://forgejo.viktorbarzin.me"
@@ -54,6 +64,16 @@ DEFAULT_ESCALATE_TO = "viktor"
 DEFAULT_AGENT = "issue-responder"
 DEFAULT_NTFY_URL = "https://ntfy.viktorbarzin.me"
 DEFAULT_NTFY_TOPIC = "fixer"
+DEFAULT_ERROR_BOT = "error-bot"
+DEFAULT_ERROR_FIXER = "error-fixer"
+DEFAULT_GLITCHTIP_URL = "https://glitchtip.viktorbarzin.me"
+#: Two hours: up to 45 minutes for the deploy, 20 for watching the Error, and
+#: the fix itself. A run past it is killed by the runner and handed to Viktor.
+DEFAULT_ERROR_TIMEOUT_SECONDS = 7200
+#: With one run per repo and two repos enrolled (infra, tv), two is the most
+#: that could run before the Error bridge, so this cap changes nothing for
+#: them; it stops a burst of Errors across app repos from starting ten.
+DEFAULT_MAX_RUNS = 2
 
 
 @dataclass(frozen=True)
@@ -76,6 +96,18 @@ class FixerConfig:
     ntfy_token: str = ""
     max_budget_usd: float | None = None
     timeout_seconds: int | None = None
+    error_runner_url: str = ""
+    error_runner_token: str = ""
+    error_timeout_seconds: int = DEFAULT_ERROR_TIMEOUT_SECONDS
+    error_bot: str = DEFAULT_ERROR_BOT
+    error_fixer: str = DEFAULT_ERROR_FIXER
+    glitchtip_url: str = DEFAULT_GLITCHTIP_URL
+    max_runs: int = DEFAULT_MAX_RUNS
+
+    @property
+    def error_runner_configured(self) -> bool:
+        """Whether an error playbook run has somewhere to go."""
+        return bool(self.error_runner_url) and bool(self.error_runner_token)
 
     @property
     def configured(self) -> bool:
@@ -136,7 +168,21 @@ def from_env(env: Mapping[str, str] | None = None) -> FixerConfig:
         ntfy_token=text(ENV_NTFY_TOKEN, ""),
         max_budget_usd=opt_float(ENV_MAX_BUDGET_USD),
         timeout_seconds=opt_int(ENV_TIMEOUT_SECONDS),
+        error_runner_url=text(ENV_ERROR_RUNNER_URL, ""),
+        error_runner_token=text(ENV_ERROR_RUNNER_TOKEN, ""),
+        error_timeout_seconds=_positive(opt_int(ENV_ERROR_TIMEOUT_SECONDS),
+                                        DEFAULT_ERROR_TIMEOUT_SECONDS),
+        error_bot=text(ENV_ERROR_BOT, DEFAULT_ERROR_BOT),
+        error_fixer=text(ENV_ERROR_FIXER, DEFAULT_ERROR_FIXER),
+        glitchtip_url=text(ENV_GLITCHTIP_URL, DEFAULT_GLITCHTIP_URL),
+        max_runs=_positive(opt_int(ENV_MAX_RUNS), DEFAULT_MAX_RUNS),
     )
+
+
+def _positive(value: int | None, fallback: int) -> int:
+    """``value`` when it is a positive int, else ``fallback``: zero or less would
+    stop every run (or end each at once), which no setting means to do."""
+    return value if value is not None and value > 0 else fallback
 
 
 # The fixer runs with NO fix-forward ceiling (design doc, decision 14): a run is

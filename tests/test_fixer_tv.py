@@ -56,15 +56,24 @@ def test_f1_stream_takes_the_contracts_values():
     assert p.trigger_label == "approved"
     assert p.trusted_actors == frozenset({"viktor"})
     assert p.agent == "tv-feedback-fixer"
-    assert p.ignored_actors == frozenset({"infra-agent", "tv-feedback-bot"})
+    # The Error accounts joined the ignored set with the Error bridge; before
+    # that they were refused one gate later, as untrusted, with the same result.
+    assert p.ignored_actors == frozenset({"infra-agent", "tv-feedback-bot",
+                                          "error-bot", "error-fixer"})
     assert p.ci_mode == profiles.CI_NONE
     assert p.comment_trigger is True
     assert p.playbook == profiles.PLAYBOOK_TV
     assert p.cleared_on_approval == frozenset({"needs-approval"})
 
 
-def test_an_unknown_repo_gets_the_infra_style_default():
-    assert profiles.profile_for("other", cfg()) == profiles.profile_for("infra", cfg())
+def test_an_app_repo_has_no_broken_profile():
+    """Before the Error bridge an unknown repo got infra's settings, which no
+    enrolled repo used. An app repo's write collaborators include error-fixer,
+    whose ``broken`` label must never start issue-responder with the main pod's
+    rights, so an app repo has only the Error profiles."""
+    own = profiles.profiles_for("health", cfg())
+    assert [p.playbook for p in own] == [profiles.PLAYBOOK_ERROR, profiles.PLAYBOOK_ERROR]
+    assert profiles.match("health", {"broken"}, cfg()).trigger_label != "broken"
 
 
 # --------------------------------------------------------------------------- #
@@ -471,7 +480,7 @@ class LabelForgejo:
     def label_events(self, repo, number):
         assoc = "OWNER" if self._actor == "viktor" else "COLLABORATOR"
         return [{"event": "labeled", "label": {"name": "approved"},
-                 "author_association": assoc}]
+                 "actor": {"login": self._actor}, "author_association": assoc}]
 
 
 @pytest.mark.parametrize("actor,trusted", [("viktor", True), ("ebarzin", False)])

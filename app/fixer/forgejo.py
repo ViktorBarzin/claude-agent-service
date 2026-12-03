@@ -96,10 +96,17 @@ class ForgejoClient:
     # -------------------------------------------------- the tracker port #
     def list_issues(self, repo: str, label: str, state: str = "open") -> list[dict]:
         """Issues carrying ``label``, open unless ``state`` says otherwise. Pull
-        requests are excluded."""
+        requests are excluded.
+
+        Forgejo drops a filter label the repo does not have and then returns
+        every issue (measured on Forgejo 11, 2026-12-03), so the label is checked
+        again here. Without that, a repo missing ``agent-in-progress`` would read
+        as locked by every open issue, and the watch would hand each one over.
+        """
         q = urllib.parse.urlencode({"state": state, "labels": label, "limit": 100})
         raw = self._call("GET", f"/repos/{self._slug(repo)}/issues?{q}") or []
-        return [i for i in raw if not i.get("pull_request")]
+        return [i for i in raw if not i.get("pull_request")
+                and label in {str((x or {}).get("name") or "") for x in i.get("labels") or []}]
 
     def label_events(self, repo: str, number: int) -> list[dict]:
         """Label ADDITIONS on this issue, in the port's GitHub-timeline shape.
@@ -122,6 +129,7 @@ class ForgejoClient:
             out.append({
                 "event": "labeled",
                 "label": {"name": label.get("name")},
+                "actor": {"login": actor},
                 "author_association": self._association(actor, trusted),
             })
         return out
@@ -153,6 +161,27 @@ class ForgejoClient:
             payload["labels"] = [self._label_id(repo, name) for name in labels]
         out = self._call("POST", f"/repos/{self._slug(repo)}/issues", payload) or {}
         return int(out.get("number") or 0)
+
+    def issues_created_by(self, repo: str, login: str, *, page: int = 1,
+                          limit: int = 50) -> list[dict]:
+        """Issues ``login`` opened in ``repo``, open and closed, newest first."""
+        q = urllib.parse.urlencode({"state": "all", "type": "issues", "created_by": login,
+                                    "page": page, "limit": limit})
+        raw = self._call("GET", f"/repos/{self._slug(repo)}/issues?{q}") or []
+        return [i for i in raw if not i.get("pull_request")]
+
+    def reopen(self, repo: str, number: int) -> None:
+        self._call("PATCH", f"/repos/{self._slug(repo)}/issues/{number}",
+                   {"state": "open"})
+
+    def label_names(self, repo: str) -> frozenset[str]:
+        """Every label ``repo`` has, read fresh."""
+        return frozenset(self._load_label_index(repo))
+
+    def create_label(self, repo: str, name: str, color: str, description: str) -> None:
+        self._call("POST", f"/repos/{self._slug(repo)}/labels",
+                   {"name": name, "color": color, "description": description})
+        self._label_ids.pop(repo, None)
 
     def get_issue(self, repo: str, number: int) -> dict:
         return self._call("GET", f"/repos/{self._slug(repo)}/issues/{number}") or {}

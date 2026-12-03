@@ -78,11 +78,26 @@ def test_list_issues_drops_pull_requests():
     """Forgejo returns PRs from the issues endpoint; the loop must not see them."""
     c, _ = make_client({
         "GET /repos/viktor/infra/issues": (200, [
-            {"number": 5, "labels": [], "body": ""},
-            {"number": 6, "labels": [], "body": "", "pull_request": {"merged": False}},
+            {"number": 5, "labels": [{"name": "broken"}], "body": ""},
+            {"number": 6, "labels": [{"name": "broken"}], "body": "",
+             "pull_request": {"merged": False}},
         ]),
     })
     assert [i["number"] for i in c.list_issues("infra", "broken")] == [5]
+
+
+def test_list_issues_keeps_only_issues_that_carry_the_label():
+    """Forgejo drops a filter label the repo does not have and answers with every
+    issue. An app repo without ``agent-in-progress`` would then look locked by
+    all of its open issues, and the watch would hand each one over."""
+    c, _ = make_client({
+        "GET /repos/viktor/health/issues": (200, [
+            {"number": 1, "labels": [{"name": "bug"}], "body": ""},
+            {"number": 2, "labels": [], "body": ""},
+            {"number": 3, "labels": [{"name": "agent-in-progress"}], "body": ""},
+        ]),
+    })
+    assert [i["number"] for i in c.list_issues("health", "agent-in-progress")] == [3]
 
 
 def test_label_events_maps_the_timeline_to_the_ports_shape():
@@ -98,6 +113,7 @@ def test_label_events_maps_the_timeline_to_the_ports_shape():
     assert c.label_events("infra", 5) == [{
         "event": "labeled",
         "label": {"name": "broken"},
+        "actor": {"login": "ebarzin"},
         "author_association": "COLLABORATOR",
     }]
 

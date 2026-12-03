@@ -18,8 +18,15 @@ at most one run may hold it (design doc, decision 14). A delivery that arrives
 while the lock is held is dropped, not queued in memory — the next poller tick
 finds the issue still labelled ``broken`` and starts it when the lock frees.
 
-What counts as a trigger, who may pull it, which agent runs and with which
-prompt are per repo (:mod:`app.fixer.profiles`). On a repo with the comment
+What counts as a trigger, who may pull it, which agent runs, where and with
+which prompt are per repo and label (:mod:`app.fixer.profiles`). An error
+playbook run goes to the restricted runner over HTTP rather than to this pod's
+own queue; its run state, lock and comments are kept here exactly as for any
+other run, because the job id is all the watch needs.
+
+Beside the per-repo lock there is one across repos: at most ``FIXER_MAX_RUNS``
+issues hold ``agent-in-progress`` at once. A delivery past it is deferred the
+same way, and the drain starts it when a run ends. On a repo with the comment
 trigger (tv), a reply from the approver on an approved issue starts a
 continue turn carrying the reply. When the repo is busy, the reply takes
 ``needs-human`` off instead, which is what puts the issue back in the drain's
@@ -54,6 +61,18 @@ def set_submitter(submit) -> None:
 
 def _client(cfg: fixer_config.FixerConfig) -> ForgejoClient:
     return ForgejoClient(cfg.forgejo_api, cfg.token, cfg.owner)
+
+
+def _error_jobs(cfg: fixer_config.FixerConfig):
+    """The restricted runner's ``/execute``, for error playbook runs."""
+    from app.fixer.tick import ServiceJobs
+    return ServiceJobs(cfg.error_runner_url, cfg.error_runner_token, profiles.NO_AGENT, cfg)
+
+
+def _runs_in_flight(client: ForgejoClient, repos: list[str], in_progress_label: str) -> int:
+    """How many enrolled repos have a run in flight. One run per repo, so this
+    is the number of runs."""
+    return sum(1 for repo in repos if client.list_issues(repo, in_progress_label))
 
 
 def _repo_locked(client: ForgejoClient, cfg, repo: str, in_progress_label: str) -> bool:
@@ -92,7 +111,7 @@ async def forgejo_hook(request: Request, response: Response) -> dict:
         return {"ok": False, "reason": "not-an-issue-event"}
 
     client = _client(cfg)
-    profile = profiles.profile_for(delivery.repo, cfg)
+    profile = profiles.match(delivery.repo, delivery.labels, cfg)
     if profile.trusted_actors is not None:
         trusted = profile.trusted_actors
     else:
@@ -133,6 +152,18 @@ async def forgejo_hook(request: Request, response: Response) -> dict:
             client.remove_label(delivery.repo, delivery.number, cfg.human_label)
         return {"ok": False, "reason": "repo-locked"}
 
+    if _runs_in_flight(client, loop_cfg.allowlist, loop_cfg.in_progress_label) >= cfg.max_runs:
+        log.info("forgejo hook: %s#%s deferred — %d runs already in flight",
+                 delivery.repo, delivery.number, cfg.max_runs)
+        if continuing and needs_human:
+            client.remove_label(delivery.repo, delivery.number, cfg.human_label)
+        return {"ok": False, "reason": "fleet-busy"}
+
+    if profile.runner == profiles.RUNNER_RESTRICTED and not cfg.error_runner_configured:
+        log.warning("forgejo hook: %s#%s needs the error runner, which is not configured",
+                    delivery.repo, delivery.number)
+        return {"ok": False, "reason": "runner-not-configured"}
+
     issue = client.get_issue(delivery.repo, delivery.number)
     common = dict(
         owner=cfg.owner,
@@ -144,18 +175,24 @@ async def forgejo_hook(request: Request, response: Response) -> dict:
     if continuing:
         prompt = profiles.continue_turn(profile, **common, reply=delivery.body)
     else:
-        prompt = profiles.first_turn(profile, **common)
+        prompt = profiles.first_turn(profile, **common, cfg=cfg,
+                                     issue_body=str(issue.get("body") or ""))
 
     if _submit is None:  # pragma: no cover - wiring error, not a runtime path
         response.status_code = 503
         return {"ok": False, "reason": "no-submitter"}
 
     label = f"{delivery.repo}#{delivery.number}"
-    if profile.agent is None:
+    if profile.runner == profiles.RUNNER_RESTRICTED:
+        job_id = _error_jobs(cfg).submit(prompt, label, profile.agent,
+                                         timeout_seconds=profile.timeout_seconds)
+        if not job_id:
+            raise RuntimeError(f"error runner returned no job id for {label}")
+    elif profile.agent is None:
         job_id = _submit(prompt, label)
     else:
         job_id = _submit(prompt, label, profile.agent)
-    record = RunRecord(job_id=job_id, started_at=time.time())
+    record = RunRecord(job_id=job_id, started_at=time.time(), runner=profile.runner)
 
     # Label AFTER a successful dispatch, so a submission that raises never leaves
     # a phantom lock freezing the repo — the same ordering poller.py uses.

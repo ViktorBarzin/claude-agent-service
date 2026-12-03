@@ -305,7 +305,9 @@ async def _invoke_claude_subprocess(
     # `agent=None` is the OpenAI-compat path: no persona, so the caller's own
     # system message is the only brief. Every named-agent caller (/execute, the
     # fixer) still gets its agent.
-    if agent is not None:
+    # An empty name is a caller asking for no agent too: the error playbook's
+    # prompt is its whole brief.
+    if agent:
         cmd.extend(["--agent", agent])
     cmd.extend([
         "--dangerously-skip-permissions",

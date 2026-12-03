@@ -26,6 +26,8 @@ What it encapsulates (the dispatch predicate from the AFK pipeline design doc):
     most-urgent eligible issue in that repo wins the slot. (A more-urgent issue
     that is itself ineligible does not consume the slot — the best *eligible*
     candidate does.)
+  * **Cross-repo cap** — ``max_total``, when the caller passes one, keeps only
+    that many decisions, the most urgent first.
   * **Priority ordering** — the surviving per-repo winners are returned
     lowest-``priority``-value-first (P0 before P1 before P2), with a deterministic
     tiebreaker (ascending issue number) so the output is a total, stable order
@@ -47,13 +49,15 @@ def select_dispatchable(
     issues: list[Issue],
     config: Config,
     in_flight_repos: set[str],
+    max_total: int | None = None,
 ) -> list[DispatchDecision]:
     """Return the ordered issues to dispatch this tick (see module docstring).
 
     Empty when the kill switch is on, the allowlist excludes everything, or no
     issue clears every gate. At most one decision per repo; ordered
     lowest-priority-value-first (most urgent), ties broken by ascending issue
-    number.
+    number. ``max_total``, when given, keeps only that many of the most urgent:
+    the slots the caller's cross-repo cap leaves free.
     """
     # Kill switch: master off-ramp, evaluated before any per-issue work.
     if config.kill_switch:
@@ -77,6 +81,8 @@ def select_dispatchable(
 
     # Final order: the per-repo winners, most urgent first (total + stable).
     winners = sorted(best_per_repo.values(), key=_dispatch_sort_key)
+    if max_total is not None:
+        winners = winners[:max(0, max_total)]
     return [DispatchDecision(issue=issue, reason=_reason(issue)) for issue in winners]
 
 

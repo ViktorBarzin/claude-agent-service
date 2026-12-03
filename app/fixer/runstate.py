@@ -23,6 +23,9 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 
+#: Mirrors ``profiles.RUNNER_MAIN``; kept here so this module imports nothing.
+RUNNER_MAIN = "main"
+
 # An HTML comment renders as nothing in Forgejo's markdown, so the footer is
 # invisible to a reader while remaining plain text in the API payload.
 _FOOTER_RE = re.compile(r"<!--\s*fixer-state:\s*(\{.*?\})\s*-->", re.DOTALL)
@@ -51,6 +54,11 @@ class RunRecord:
     # Free-form notes a run leaves for its successor. Bounded by convention, not
     # by code: this is a hint channel, not a log.
     notes: list[str] = field(default_factory=list)
+    #: Which runner holds the job (``profiles.RUNNER_*``). Recorded rather than
+    #: worked out again from the labels, which a person can change mid-run: a
+    #: restricted job read as this pod's would look vanished and be restarted
+    #: under whatever profile the labels then select.
+    runner: str = RUNNER_MAIN
 
     def elapsed_seconds(self, now: float) -> float:
         """Wall-clock seconds since the run started, never negative."""
@@ -63,7 +71,11 @@ def render_footer(record: RunRecord) -> str:
     Compact separators keep it to one line, which makes a diff of two footers
     readable when someone is debugging a chain by eye.
     """
-    payload = json.dumps(asdict(record), sort_keys=True, separators=(",", ":"))
+    data = asdict(record)
+    if data.get("runner") == RUNNER_MAIN:
+        # Left out so footers on main-pod runs read exactly as they always have.
+        data.pop("runner")
+    payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return _FOOTER_TEMPLATE.format(payload=payload)
 
 
@@ -98,6 +110,7 @@ def parse_footer(body: str) -> RunRecord | None:
             redispatch_attempts=int(data.get("redispatch_attempts") or 0),
             chain_parent=(int(data["chain_parent"]) if data.get("chain_parent") else None),
             notes=[str(n) for n in (data.get("notes") or [])],
+            runner=str(data.get("runner") or RUNNER_MAIN),
         )
     return None
 
