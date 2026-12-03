@@ -639,6 +639,71 @@ Two more defects came out of watching the unstuck queue run:
   limit", and the job ended as `error` with the agent killed mid-edit. Every
   reader of CLI output now accepts lines up to 64 MiB (`3050af5`).
 
+## Errors from GlitchTip, 2026-12-03
+
+The fixer now works GlitchTip Errors on the app repos too. The plan is infra
+`docs/plans/2026-12-03-error-bridge-and-user-reports.md`, approved by Viktor
+after two blind reviews. This section records how the code carries it.
+
+```mermaid
+flowchart LR
+  GT[GlitchTip Errors] -->|daily| B[Error bridge, error-bot]
+  B -->|"error / error-web + needs-approval"| R[App repo issue]
+  B -->|"broken, structured fields only"| I[viktor/infra issue]
+  R -->|webhook or drain| F[Fixer, main pod]
+  I -->|webhook or drain| F
+  F -->|"/execute, FIXER_ERROR_RUNNER_URL"| X[Restricted runner: error playbook]
+  F -->|in-process| M[issue-responder, main pod]
+  X -->|push as error-fixer| R
+```
+
+**Profiles by repo and label.** A repo has an ordered list of profiles
+(`profiles.profiles_for`) and an issue's labels select one (`profiles.match`).
+`infra` has only its own; `tv` has the two Error profiles ahead of its User
+report profile; every other repo has only the Error profiles. An app repo has
+no `broken` profile on purpose: `error-fixer` is a write collaborator there, and
+its label must not start `issue-responder` with the main pod's rights.
+
+**Trust by login.** The drain used `Tracker`, which speaks author associations,
+and `RepoTrackers._for` refused any fixed trusted set but `{owner}` with a
+`ValueError`. The tick built a tracker for every enrolled repo, so one such
+profile stopped the drain for all of them. `RepoTrackers` now reads the login
+that last applied the trigger label for a fixed set, and the association for
+`infra`'s collaborator trust, as before. A repo whose issues cannot be listed is
+skipped for the tick.
+
+**The restricted runner.** An Error playbook run goes to the service at
+`FIXER_ERROR_RUNNER_URL` with `FIXER_ERROR_RUNNER_TOKEN`, through the same
+`/execute` and `/jobs` API, with no agent (`profiles.NO_AGENT`; `app/main.py`
+omits `--agent` for an empty name) and `FIXER_ERROR_TIMEOUT_SECONDS` (7200).
+The main pod stamps the lock, writes the footer and posts the comments as
+before; the tick asks the restricted runner for the job's state, because this
+pod's runner would call an unknown job vanished and start it again. With the
+runner unconfigured, an Error issue is refused (`runner-not-configured`), never
+run in the main pod.
+
+**Limits.** The **Run cap** (`FIXER_MAX_RUNS`, 2) counts enrolled repos holding
+`agent-in-progress`, in the receiver and in the drain
+(`dispatch_policy.select_dispatchable(max_total=...)`). With `infra` and `tv`
+enrolled the per-repo lock already allowed at most two, so the cap changes
+nothing for them. App repos have no CI follow-through (`ci_mode` none: `ci.py`
+reads Woodpecker repo 1 only), so the service never dispatches a fix-forward
+turn for them; the playbook allows two corrective pushes and the time limit
+backs that.
+
+**A Forgejo trap found on the way.** Forgejo drops a filter label the repo does
+not have and returns every issue (measured on `viktor/infra` with a made-up
+label, 2026-12-03). An app repo without `agent-in-progress` would have read as
+locked by all of its open issues, and the watch would have handed each one
+over. `ForgejoClient.list_issues` now keeps only issues that carry the label,
+and the bridge creates the fixer's labels in each repo it files into.
+
+**What stays the same for infra and tv.** Their gates, prompts, agents, trust
+and CI handling are unchanged, and their tests pass unchanged except two that
+named the old values on purpose: `tv` now ignores `error-bot` and `error-fixer`
+(before, they were refused one gate later as untrusted), and an unknown repo
+no longer gets `infra`'s profile.
+
 ## Open questions
 
 Things this design asserts less firmly than the rest, to confirm during the

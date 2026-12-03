@@ -58,9 +58,11 @@ disk snapshot).
 Design record: `docs/2026-08-25-forgejo-fixer-design.md`.
 
 **Fixer**:
-The capability that turns a `broken` issue on Forgejo `viktor/infra` into a
-diagnosed, repaired, deployed change without a human in the loop. Scoped to the
-cluster and the `infra` repo.
+The capability that turns a labelled Forgejo issue into a diagnosed, repaired,
+deployed change without a human in the loop: a `broken` issue on `viktor/infra`
+(the cluster and the infra repo), an approved User report on `viktor/tv`, and
+an **Error** issue on an app repo. Each runs the playbook its **Repo profile**
+names.
 _Avoid_: "the AFK loop" (that is the parked, T3-executed pipeline this reuses
 parts of), "the issue-responder" (that is the agent definition the fixer runs,
 not the capability).
@@ -89,11 +91,10 @@ A root issue plus the follow-up issues descended from it. Each issue records its
 chain parent, so the whole path is readable from the tracker.
 
 **Per-repo lock**:
-The invariant that at most one fixer run holds a repo at a time. With `infra` as
-the only enrolled repo, it is what bounds burn rate — there are no budget, time,
-or depth caps.
-_Avoid_: "rate limit", "quota" (nothing is counted; a second issue simply
-queues).
+The invariant that at most one fixer run holds a repo at a time. With the
+**Run cap** it bounds burn rate. `infra` and `tv` runs have no budget, time or
+depth caps; an Error playbook run has a time limit.
+_Avoid_: "rate limit", "quota" (a second issue simply queues).
 
 **Fix forward**:
 The response to a red pipeline on a commit the fixer pushed: dispatch another
@@ -119,19 +120,72 @@ _Avoid_: "notification" unqualified — the reporter's email and the owner's
 doorbell are different channels with different audiences.
 
 **Repo profile**:
-The fixer's settings for one enrolled repo (`app/fixer/profiles.py`): trigger
-label, who may trigger, agent, prompts, CI follow-through, ignored bot accounts
-and whether a reply comment starts a run. `infra` keeps the values above.
-`f1-stream` dispatches on `approved` from `viktor` only, runs
-`f1-feedback-fixer`, leaves CI to the agent, and continues on Viktor's reply
-(f1-stream's user-reports build contract).
-_Avoid_: "repo config" (the environment config is global; a profile is per repo).
+The fixer's settings for one kind of issue on one enrolled repo
+(`app/fixer/profiles.py`), keyed by the label that starts it: who may apply that
+label, agent, prompts, runner, CI follow-through, time limit, ignored bot
+accounts and whether a reply comment starts a run. A repo has an ordered list of
+profiles and an issue's labels select one. `infra` has one, with the values
+above. `tv` dispatches on `approved` from `viktor` only, runs
+`tv-feedback-fixer`, leaves CI to the agent, and continues on Viktor's reply
+(tv's user-reports build contract). Every repo but `infra` also has the two
+**Error profiles**, ahead of its own. Trust is by login for a fixed set, and by
+write collaborator for `infra`.
+_Avoid_: "repo config" (the environment config is global; a profile is per repo
+and label).
+
+**Error**:
+A GlitchTip issue: one group of events with the same fingerprint. "Issue" alone
+always means a Forgejo issue (infra `CONTEXT.md`, "Product analytics").
+A **server Error** comes from a `<app>-server` project, whose DSN key is secret;
+a **web Error** comes from an `<app>` project, whose key is public, so anyone
+could have sent it.
+_Avoid_: "GlitchTip issue" (collides with the Forgejo issue it is filed as).
+
+**Error bridge**:
+The daily job (`python -m app.error_bridge`, `app/error_bridge/`) that files
+each unresolved production Error with 3 or more events in 24 hours as a Forgejo
+issue, at most 10 a run, busiest first. A server Error goes to the app's repo as
+`error`; a web Error as `error-web` + `needs-approval`; an **outage Error** (a
+shared dependency refused or failed to resolve) goes to `viktor/infra` as
+`broken`, with structured fields only. It files as `error-bot`.
+_Avoid_: "sync", "importer" (it decides what to file; it does not mirror).
+
+**Error link**:
+The tie between an Error and its issue: the marker
+`<!-- glitchtip-error: <id> -->` in the issue body, which the bridge reads, and a
+note on the Error naming the issue, for a person in GlitchTip.
+
+**Regression**:
+An Error with events after its linked issue closed. The bridge reopens the
+issue; from the second regression on it adds `needs-human`, and the fixer does
+not start it again. A web Error's regression also waits for `approved` again.
+
+**Error playbook**:
+The fixer's prompt for an Error issue (`prompts.error_turn`): read the Error,
+reproduce it, write a failing test, fix, push, wait for the deploy, confirm no
+new events, resolve the Error, close the issue. It names no agent, runs on the
+**restricted runner**, and treats the Error's text as data. `error` from
+`error-bot` starts it on a server Error; `approved` from `viktor` on an
+`error-web` issue starts it on a web Error.
+_Avoid_: "error-fixer agent" (`error-fixer` is the Forgejo account the run
+pushes as; there is no agent of that name).
+
+**Restricted runner**:
+The service an Error playbook run goes to (`FIXER_ERROR_RUNNER_URL`), over the
+same `/execute` and `/jobs` API as this pod. It holds no Vault token and no
+cluster rights; the run gets `ERROR_FIXER_FORGEJO_TOKEN` and `GLITCHTIP_TOKEN`.
+The main pod keeps the run's lock, footer and comments; the tick asks the
+restricted runner about the job.
+
+**Run cap**:
+At most `FIXER_MAX_RUNS` (2) fixer runs at once across all repos, beside the
+**Per-repo lock**. A trigger past it is deferred and the drain starts it later.
 
 **Intake**:
 The tv report intake (`POST /v1/intake/tv-report`, `app/intake.py`):
-one run of the `tv-report-intake` agent over a User report in a fresh f1-stream
+one run of the `tv-report-intake` agent over a User report in a fresh tv
 clone, with reading tools only, no settings files and a stripped environment.
-It returns a verdict; the f1-stream backend does every write. Not a fixer run.
+It returns a verdict; the tv backend does every write. Not a fixer run.
 _Avoid_: "triage" (Viktor's approval is the triage).
 
 **Reels trending**:
@@ -158,8 +212,13 @@ _Avoid_: "chart" (no official one exists).
 - A **Fixer run** that cannot finish the root cause files a **Follow-up issue**,
   extending the **Chain**; a run that pushes a commit CI rejects goes to **Fix
   forward**, and when that cannot continue it ends in **Freeze**.
-- The **Per-repo lock** admits one **Fixer run** at a time; a **Brake** stops
-  the next dispatch but never one in flight.
+- The **Per-repo lock** admits one **Fixer run** at a time per repo and the
+  **Run cap** two across repos; a **Brake** stops the next dispatch but never
+  one in flight.
+- The **Error bridge** files an **Error** as an issue with an **Error link**;
+  the label it applies selects an **Error profile**, which runs the **Error
+  playbook** on the **Restricted runner**. An outage Error goes to `infra` as
+  `broken` instead and starts the incident playbook.
 - **Freeze** and a successful close both fire the **Doorbell**; the reporter
   hears about every comment by email regardless.
 - The **Fixer** and the **Breakglass agent** are deliberately separate: the
@@ -191,4 +250,8 @@ _Avoid_: "chart" (no official one exists).
   permission (whether the agent may mutate) — resolved: **`broken`** routes to
   the incident playbook; there is no separate permission label.
 - "no limits" appeared to contradict a chain guard — resolved: no budget, time or
-  depth caps, with the **Per-repo lock** as the only throttle.
+  depth caps on `infra` runs, with the **Per-repo lock** and the **Run cap** as
+  the throttles. Error playbook runs have a time limit, because their input can
+  come from strangers.
+- "issue" was used for both a GlitchTip group and a Forgejo issue — resolved: a
+  GlitchTip group is an **Error**; "issue" is Forgejo's.
