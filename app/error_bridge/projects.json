@@ -1,0 +1,58 @@
+{
+  "glitchtip_org": "viktor",
+  "environment": "production",
+  "min_events_24h": 3,
+  "max_filings_per_run": 10,
+  "regressions_before_human": 2,
+  "outage_repo": "viktor/infra",
+  "outage_types": [
+    "ConnectionRefusedError",
+    "ConnectionError",
+    "gaierror",
+    "CannotConnectNowError",
+    "ConnectionDoesNotExistError",
+    "TooManyConnectionsError"
+  ],
+  "outage_message_types": [
+    "OperationalError",
+    "InterfaceError",
+    "OSError",
+    "TimeoutError",
+    "Error"
+  ],
+  "outage_message_pattern": "connection refused|connect call failed|could not connect|can't connect|could not translate host name|name or service not known|temporary failure in name resolution|nodename nor servname|getaddrinfo|ECONNREFUSED|ENOTFOUND|EAI_AGAIN",
+  "projects": [
+    {"slug": "tv-server", "repo": "viktor/tv", "kind": "server"},
+    {"slug": "tripit-server", "repo": "viktor/tripit", "kind": "server"},
+    {"slug": "health-server", "repo": "viktor/health", "kind": "server"},
+    {"slug": "tasks-server", "repo": "viktor/tasks", "kind": "server"},
+    {"slug": "vpn-portal-server", "repo": "viktor/vpn-portal", "kind": "server"},
+    {"slug": "priority-pass-server", "repo": "viktor/priority-pass", "kind": "server"},
+    {"slug": "offline-reader-server", "repo": "viktor/offline-reader", "kind": "server"},
+    {"slug": "nextcloud-todos-server", "repo": "viktor/nextcloud-todos", "kind": "server"},
+    {"slug": "reels-server", "repo": "viktor/trip-reel", "kind": "server"},
+    {"slug": "cloud-server", "repo": "viktor/cloud", "kind": "server"},
+    {"slug": "alexa-assistant-server", "repo": "viktor/alexa-assistant", "kind": "server"},
+    {"slug": "tv", "repo": "viktor/tv", "kind": "web"},
+    {"slug": "tripit", "repo": "viktor/tripit", "kind": "web"},
+    {"slug": "health", "repo": "viktor/health", "kind": "web"},
+    {"slug": "tasks", "repo": "viktor/tasks", "kind": "web"},
+    {"slug": "vpn-portal", "repo": "viktor/vpn-portal", "kind": "web"},
+    {"slug": "priority-pass", "repo": "viktor/priority-pass", "kind": "web"},
+    {"slug": "offline-reader", "repo": "viktor/offline-reader", "kind": "web"},
+    {"slug": "nextcloud-todos", "repo": "viktor/nextcloud-todos", "kind": "web"},
+    {"slug": "reels", "repo": "viktor/trip-reel", "kind": "web"},
+    {"slug": "cloud", "repo": "viktor/cloud", "kind": "web"},
+    {"slug": "alexa-assistant", "repo": "viktor/alexa-assistant", "kind": "web"}
+  ],
+  "skipped_projects": {
+    "wrongmove": "code is on GitHub immovika/realestate-crawler; the fixer works Forgejo only",
+    "plotting-book": "GitHub only",
+    "interview-prep": "GitHub only",
+    "learning": "GitHub only",
+    "blog": "not routed",
+    "kms": "not routed",
+    "pages": "not routed",
+    "terminal-lobby": "not routed"
+  }
+}

@@ -1,0 +1,154 @@
+[
+  {
+    "title": "ConnectionRefusedError: [Errno 111] Connection refused",
+    "culprit": null,
+    "id": "3101",
+    "count": "812",
+    "type": "error",
+    "level": "error",
+    "status": "unresolved",
+    "metadata": {
+      "type": "ConnectionRefusedError",
+      "value": "[Errno 111] Connection refused",
+      "filename": "uvloop/loop.pyx",
+      "function": "uvloop.loop.Loop.create_connection"
+    },
+    "project": {
+      "id": "23",
+      "name": "health-server",
+      "slug": "health-server",
+      "platform": "python"
+    },
+    "shortId": "HEALTH-SERVER-C1D",
+    "numComments": 0,
+    "stats": {
+      "24h": []
+    },
+    "shareId": null,
+    "logger": null,
+    "permalink": "https://glitchtip.viktorbarzin.me/health-server/issues/3101",
+    "statusDetails": {},
+    "subscriptionDetails": null,
+    "userCount": 0,
+    "matchingEventId": null,
+    "firstRelease": null,
+    "lastRelease": null,
+    "firstSeen": "2026-11-20T08:00:00.000000Z",
+    "lastSeen": "2026-12-03T11:40:12.512000Z",
+    "assignedTo": null
+  },
+  {
+    "title": "KeyError: 'kcal'",
+    "culprit": "health.api.diary in summarise_day",
+    "id": "3102",
+    "count": "9",
+    "type": "error",
+    "level": "error",
+    "status": "unresolved",
+    "metadata": {
+      "type": "KeyError",
+      "value": "'kcal'",
+      "filename": "health/api/diary.py",
+      "function": "summarise_day"
+    },
+    "project": {
+      "id": "23",
+      "name": "health-server",
+      "slug": "health-server",
+      "platform": "python"
+    },
+    "shortId": "HEALTH-SERVER-C1E",
+    "numComments": 0,
+    "stats": {
+      "24h": []
+    },
+    "shareId": null,
+    "logger": null,
+    "permalink": "https://glitchtip.viktorbarzin.me/health-server/issues/3102",
+    "statusDetails": {},
+    "subscriptionDetails": null,
+    "userCount": 0,
+    "matchingEventId": null,
+    "firstRelease": null,
+    "lastRelease": null,
+    "firstSeen": "2026-12-02T19:00:00.000000Z",
+    "lastSeen": "2026-12-03T10:05:00.000000Z",
+    "assignedTo": null
+  },
+  {
+    "title": "ValueError: bad date",
+    "culprit": null,
+    "id": "3103",
+    "count": "2",
+    "type": "error",
+    "level": "error",
+    "status": "unresolved",
+    "metadata": {
+      "type": "ValueError",
+      "value": "bad date",
+      "filename": "health/api/dates.py",
+      "function": "parse"
+    },
+    "project": {
+      "id": "23",
+      "name": "health-server",
+      "slug": "health-server",
+      "platform": "python"
+    },
+    "shortId": "HEALTH-SERVER-C1F",
+    "numComments": 0,
+    "stats": {
+      "24h": []
+    },
+    "shareId": null,
+    "logger": null,
+    "permalink": "https://glitchtip.viktorbarzin.me/health-server/issues/3103",
+    "statusDetails": {},
+    "subscriptionDetails": null,
+    "userCount": 0,
+    "matchingEventId": null,
+    "firstRelease": null,
+    "lastRelease": null,
+    "firstSeen": "2026-12-03T01:00:00.000000Z",
+    "lastSeen": "2026-12-03T09:00:00.000000Z",
+    "assignedTo": null
+  },
+  {
+    "title": "TypeError: old",
+    "culprit": null,
+    "id": "3050",
+    "count": "40",
+    "type": "error",
+    "level": "error",
+    "status": "unresolved",
+    "metadata": {
+      "type": "TypeError",
+      "value": "old",
+      "filename": "health/old.py",
+      "function": "f"
+    },
+    "project": {
+      "id": "23",
+      "name": "health-server",
+      "slug": "health-server",
+      "platform": "python"
+    },
+    "shortId": "HEALTH-SERVER-BEA",
+    "numComments": 0,
+    "stats": {
+      "24h": []
+    },
+    "shareId": null,
+    "logger": null,
+    "permalink": "https://glitchtip.viktorbarzin.me/health-server/issues/3050",
+    "statusDetails": {},
+    "subscriptionDetails": null,
+    "userCount": 0,
+    "matchingEventId": null,
+    "firstRelease": null,
+    "lastRelease": null,
+    "firstSeen": "2026-11-01T00:00:00.000000Z",
+    "lastSeen": "2026-12-01T00:00:00.000000Z",
+    "assignedTo": null
+  }
+]
