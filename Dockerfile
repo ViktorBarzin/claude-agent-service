@@ -28,7 +28,10 @@ FROM alpine:3.23
 # CGO-free in golang:alpine.
 COPY --from=ghcr.io/viktorbarzin/infra-cli:latest /app/infra_cli /usr/local/bin/homelab
 
-ARG TERRAFORM_VERSION=1.16.6
+# OpenTofu, not Terraform (infra ADR-0046): infra states are tofu-encrypted.
+# Keep in step with infra ci/Dockerfile TOFU_VERSION.
+ARG TOFU_VERSION=1.13.9
+ARG TOFU_SHA256=bc44eb6b06446ba83bd4072114891987f590f66cca712737a7f1147c50c539ce
 ARG TERRAGRUNT_VERSION=1.1.6
 ARG SOPS_VERSION=3.13.3
 ARG KUBECTL_VERSION=1.35.9
@@ -45,11 +48,16 @@ RUN apk add --no-cache \
     gcompat libc6-compat \
     && rm -rf /var/cache/apk/*
 
-# Terraform
-RUN curl -fsSL "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" \
-    -o /tmp/terraform.zip \
-    && unzip /tmp/terraform.zip terraform -d /usr/local/bin/ \
-    && rm /tmp/terraform.zip
+# OpenTofu
+RUN curl -fsSL "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip" \
+    -o /tmp/tofu.zip \
+    && echo "${TOFU_SHA256}  /tmp/tofu.zip" | sha256sum -c - \
+    && unzip -o /tmp/tofu.zip tofu -d /usr/local/bin/ \
+    && rm /tmp/tofu.zip \
+    && tofu version
+
+# Terragrunt runs tofu (infra scripts/tg sets this too).
+ENV TG_TF_PATH=tofu
 
 # Terragrunt
 RUN curl -fsSL "https://github.com/gruntwork-io/terragrunt/releases/download/v${TERRAGRUNT_VERSION}/terragrunt_linux_amd64" \
