@@ -32,7 +32,12 @@ COPY --from=ghcr.io/viktorbarzin/infra-cli:latest /app/infra_cli /usr/local/bin/
 # Keep in step with infra ci/Dockerfile TOFU_VERSION.
 ARG TOFU_VERSION=1.13.9
 ARG TOFU_SHA256=bc44eb6b06446ba83bd4072114891987f590f66cca712737a7f1147c50c539ce
-ARG TERRAGRUNT_VERSION=1.1.6
+# Terragrunt stays on 0.x, the infra ci/Dockerfile TERRAGRUNT_VERSION. From
+# 1.0 on, terragrunt copies every stack into .terragrunt-cache and runs tofu
+# there, so infra's `../../modules` paths no longer resolve and init fails.
+# The 1.2.2 opt-out (terraform.no_dot_terragrunt_cache) is an HCL attribute
+# that the 0.x terragrunt on CI and the devvm rejects.
+ARG TERRAGRUNT_VERSION=0.99.4
 ARG SOPS_VERSION=3.13.3
 ARG KUBECTL_VERSION=1.35.9
 ARG VAULT_VERSION=2.2.0
