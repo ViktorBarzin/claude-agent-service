@@ -196,17 +196,19 @@ def test_the_shipped_config_routes_every_app_both_ways():
     got = {(r.project, r.repo, r.kind) for r in cfg.routes}
     want = {(f"{app}-server", f"viktor/{repo}", "server") for app, repo in APPS.items()} \
         | {(app, f"viktor/{repo}", "web") for app, repo in APPS.items()} \
-        | {("tv-android", "viktor/tv", "server")}
+        | {("tv-android", "viktor/tv", "web")}
     assert got == want
     assert cfg.org == "viktor" and cfg.environment == "production"
     assert cfg.rules.min_events_24h == 3 and cfg.rules.max_filings_per_run == 10
     assert cfg.rules.outage_repo == "viktor/infra"
 
 
-def test_a_tv_app_error_is_filed_on_tv_as_an_app_error():
+def test_a_tv_app_error_waits_for_approval_on_tv():
+    # The TV app's DSN ships inside every APK, so anyone can send its Errors:
+    # like a web project's, they wait for Viktor's approval before the fixer runs.
     route = next(r for r in load({}).routes if r.project == "tv-android")
     d = rules.decide(cand(err("IllegalStateException", "player released"), route=route), R)
-    assert (d.repo, d.labels, d.outage) == ("viktor/tv", ("error",), False)
+    assert (d.repo, d.labels, d.outage) == ("viktor/tv", ("error-web", "needs-approval"), False)
 
 
 @pytest.mark.parametrize("skipped", ["wrongmove", "plotting-book", "interview-prep",
