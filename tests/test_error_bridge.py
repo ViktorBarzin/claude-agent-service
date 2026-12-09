@@ -195,11 +195,18 @@ def test_the_shipped_config_routes_every_app_both_ways():
     cfg = load({})
     got = {(r.project, r.repo, r.kind) for r in cfg.routes}
     want = {(f"{app}-server", f"viktor/{repo}", "server") for app, repo in APPS.items()} \
-        | {(app, f"viktor/{repo}", "web") for app, repo in APPS.items()}
+        | {(app, f"viktor/{repo}", "web") for app, repo in APPS.items()} \
+        | {("tv-android", "viktor/tv", "server")}
     assert got == want
     assert cfg.org == "viktor" and cfg.environment == "production"
     assert cfg.rules.min_events_24h == 3 and cfg.rules.max_filings_per_run == 10
     assert cfg.rules.outage_repo == "viktor/infra"
+
+
+def test_a_tv_app_error_is_filed_on_tv_as_an_app_error():
+    route = next(r for r in load({}).routes if r.project == "tv-android")
+    d = rules.decide(cand(err("IllegalStateException", "player released"), route=route), R)
+    assert (d.repo, d.labels, d.outage) == ("viktor/tv", ("error",), False)
 
 
 @pytest.mark.parametrize("skipped", ["wrongmove", "plotting-book", "interview-prep",
@@ -266,10 +273,13 @@ R = config().rules
     ("OperationalError", "could not connect to server: Connection refused", True),
     ("OSError", "Multiple exceptions: [Errno 111] Connect call failed ('10.0.0.1', 5432)", True),
     ("Error", "connect ECONNREFUSED 10.96.0.5:5432", True),
+    # Bun's fetch reports a refused connection as a TypeError (viktor/tv#14).
+    ("TypeError", "ECONNREFUSED: Unable to connect. Is the computer able to access the url?", True),
     ("OperationalError", "deadlock detected", False),
     ("ProgrammingError", "column users_1.authentik_uid does not exist", False),
     ("KeyError", "'kcal'", False),
     ("TypeError", "Failed to fetch", False),
+    ("TypeError", "undefined is not an object (evaluating 'channel.feeds')", False),
 ])
 def test_outages_are_shared_dependency_failures(exc_type, value, want):
     assert rules.is_outage(err(exc_type, value), R.outage) is want

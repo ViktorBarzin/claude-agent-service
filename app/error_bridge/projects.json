@@ -18,11 +18,13 @@
     "InterfaceError",
     "OSError",
     "TimeoutError",
-    "Error"
+    "Error",
+    "TypeError"
   ],
   "outage_message_pattern": "connection refused|connect call failed|could not connect|can't connect|could not translate host name|name or service not known|temporary failure in name resolution|nodename nor servname|getaddrinfo|ECONNREFUSED|ENOTFOUND|EAI_AGAIN",
   "projects": [
     {"slug": "tv-server", "repo": "viktor/tv", "kind": "server"},
+    {"slug": "tv-android", "repo": "viktor/tv", "kind": "server"},
     {"slug": "tripit-server", "repo": "viktor/tripit", "kind": "server"},
     {"slug": "health-server", "repo": "viktor/health", "kind": "server"},
     {"slug": "tasks-server", "repo": "viktor/tasks", "kind": "server"},
