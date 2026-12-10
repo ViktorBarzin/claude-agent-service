@@ -2,9 +2,9 @@
 
 In-cluster FastAPI wrapper that runs the Claude CLI headlessly for other
 services (issue automation, recruiter triage, nextcloud todos, …). This
-glossary covers two capabilities layered on top of it — **breakglass** and the
-**fixer** — while the existing job-runner concepts (Job, Execute,
-OpenAI-compat) are documented in the code.
+glossary covers three capabilities layered on top of it — **breakglass**, the
+**fixer** and the **alert fixer** — while the existing job-runner concepts
+(Job, Execute, OpenAI-compat) are documented in the code.
 
 ## Language
 
@@ -196,6 +196,73 @@ stripped environment, the same lock-down as the Intake. It returns the songs
 trending on Instagram Reels and TikTok this week; the answer is cached per date.
 _Avoid_: "chart" (no official one exists).
 
+### Alert fixer
+
+Design record: infra `docs/plans/2026-12-10-alert-fixer-design.md`.
+
+**Alert fixer**:
+The capability that gives every firing `warning` and `critical` alert an agent
+run that fixes its root cause, silences an outside cause, or hands it to Viktor
+(`app/alert_fixer/`). A background loop in the main pod, on only where
+`ALERT_FIXER_ENABLED=1`, ticks every 2 minutes. It files no Forgejo issues: its
+own **Alert record** is the trail.
+_Avoid_: "alert issue fixer" (the notify Issue channel it replaces is retired),
+"the fixer" unqualified (that is the Forgejo issue capability above).
+
+**Eligible alert**:
+An alert firing in Prometheus or the Loki ruler for which Alertmanager holds an
+active, unsilenced, uninhibited alert carrying all its labels, with severity
+`warning` or `critical`, an alertname not starting `AlertFixer`, and not on the
+**Off list**. Alertmanager is never the source of an alert, because anyone who
+reaches it can post one.
+
+**Off list**:
+The alertnames switched off on the notify page (the Agent switch), read from the
+notify adapter's `GET /agent-off`. The fixer keeps the last good copy.
+
+**Alert record**:
+What the fixer keeps per alertname in its state file
+(`ALERT_FIXER_STATE`, one writer, atomic replace): a state (`idle`, `queued`,
+`running`, `watching`, `escalated`), the instances seen, the last 10 verdicts and
+the counters the escalation rules need. An alertname leaves `idle` only by
+firing, and returns to it by being **Gone**, or from `queued` when it is
+silenced, inhibited or switched off before a run takes it.
+
+**Gone**:
+Absent from 3 successful polls in a row. A failed poll is no data, and an alert
+whose source did not answer is neither present nor absent.
+
+**Alert fixer run**:
+One `/execute` job of the `alert-fixer` agent over up to 10 queued alertnames,
+the oldest attempt first, one at a time, and never while an issue fixer run holds
+infra (`agent-in-progress`). It has 3 h. A job lost to a pod restart starts
+again, up to 3 times, and does not count as a failure.
+_Avoid_: "fixer run" (that is one issue's job).
+
+**Verdict**:
+The run's answer per alertname, in the last `alert-fixer-verdict` block of its
+final message: `fixed`, `silenced`, `cleared`, `deferred` or `stuck`. No
+verdict means `deferred`.
+
+**Watch**:
+The time after a `fixed` or `silenced` verdict in which the fixer checks that it
+held: until the agent's `expect_clear_by` (default 2 h, at most 8 days), or until
+the silence ends. Still firing at its end, firing again inside it, or a new
+instance during it means it did not hold, and the alertname is queued again.
+
+**Alert silence**:
+An Alertmanager silence the fixer creates for a `silenced` verdict, never the
+agent: exact matchers that name the alertname and cover every firing instance,
+1 to 14 days. A silence that fails these checks makes the verdict `stuck`.
+
+**Alert escalation**:
+One T3 thread for Viktor per run, opened by SSH to the devvm's forced command
+`t3-escalate`, with the sanitized alerts, their history and the run's final
+message. Raised by `stuck`, a refused silence, the second fix or silence in a row
+that did not hold, 3 `cleared` or `deferred` in 24 h, or 2 failed runs. A failed
+send is retried on later ticks.
+_Avoid_: "doorbell" (that is the issue fixer's ntfy message; this sends none).
+
 ## Relationships
 
 - The **Breakglass** UI is served by an in-cluster pod and reaches the
@@ -221,6 +288,10 @@ _Avoid_: "chart" (no official one exists).
   `broken` instead and starts the incident playbook.
 - **Freeze** and a successful close both fire the **Doorbell**; the reporter
   hears about every comment by email regardless.
+- The **Alert fixer** queues each **Eligible alert**, starts one **Alert fixer
+  run** at a time, and after a `fixed` or `silenced` **Verdict** keeps a
+  **Watch**; when its rules say so it sends an **Alert escalation**. It waits for
+  an issue **Fixer run** on infra and never starts one.
 - The **Fixer** and the **Breakglass agent** are deliberately separate: the
   fixer repairs the cluster from inside it, the breakglass repairs the devvm
   from outside. Neither is a fallback for the other.
