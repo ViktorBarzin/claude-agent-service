@@ -41,6 +41,11 @@ ARG TERRAGRUNT_VERSION=0.99.4
 ARG SOPS_VERSION=3.13.3
 ARG KUBECTL_VERSION=1.35.9
 ARG VAULT_VERSION=2.2.0
+# gitleaks scans each commit an agent makes in an infra job clone: infra's
+# .githooks/pre-commit hands over to the clone's own hook, which
+# prepare_workspace writes to run gitleaks.
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
 # System packages: infra tools + Python + Node.js (for Claude CLI).
 # gcompat/libc6-compat were added for bd's glibc release binary. bd is now
@@ -60,6 +65,14 @@ RUN curl -fsSL "https://github.com/opentofu/opentofu/releases/download/v${TOFU_V
     && unzip -o /tmp/tofu.zip tofu -d /usr/local/bin/ \
     && rm /tmp/tofu.zip \
     && tofu version
+
+# gitleaks
+RUN curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+    -o /tmp/gitleaks.tar.gz \
+    && echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
+    && rm /tmp/gitleaks.tar.gz \
+    && gitleaks version
 
 # Terragrunt runs tofu (infra scripts/tg sets this too).
 ENV TG_TF_PATH=tofu

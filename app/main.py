@@ -290,8 +290,38 @@ async def prepare_workspace(job_id: str) -> str:
                        base_origin.strip(), check=False)
         if GIT_CRYPT_KEY and os.path.exists(GIT_CRYPT_KEY):
             await _run("git-crypt", "unlock", GIT_CRYPT_KEY, cwd=job_dir, check=False)
+        await _wire_repo_hooks(job_dir)
     return job_dir
 
+
+# Infra's .githooks/pre-commit runs its git-crypt checks, then hands over to
+# the clone's own .git/hooks/pre-commit, falling back to a gitleaks hook in the
+# user's home that this image does not have. So a job clone gets its own: the
+# scan a commit on the devvm gets. With no gitleaks the commit is refused, not
+# let through unscanned.
+_GITLEAKS_PRE_COMMIT = """#!/bin/sh
+# Written by claude-agent-service (prepare_workspace).
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks is not installed, so the commit cannot be scanned" >&2
+  exit 1
+fi
+exec gitleaks git --pre-commit --staged --redact --no-banner
+"""
+
+
+async def _wire_repo_hooks(job_dir: str) -> None:
+    """Make a clone that carries ``.githooks`` run them, as every clone on the
+    devvm does (infra ``scripts/t3-provision-users.sh``, wire_infra_hooks)."""
+    if not os.path.isdir(os.path.join(job_dir, ".githooks")):
+        return
+    await _run("git", "-C", job_dir, "config", "core.hooksPath", ".githooks")
+    hook = os.path.join(job_dir, ".git", "hooks", "pre-commit")
+    if os.path.exists(hook):
+        return
+    os.makedirs(os.path.dirname(hook), exist_ok=True)
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write(_GITLEAKS_PRE_COMMIT)
+    os.chmod(hook, 0o755)
 
 
 async def cleanup_workspace(path: str | None) -> None:
