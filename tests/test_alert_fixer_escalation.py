@@ -56,7 +56,7 @@ def test_config_defaults_match_the_contracts() -> None:
     assert cfg.enabled is False
     assert cfg.interval_seconds == 120
     assert cfg.state_path == "/persistent/alert-fixer/state.json"
-    assert cfg.alertmanager_url == "http://prometheus-alertmanager.monitoring.svc:9093"
+    assert cfg.alertmanager_url == "http://prometheus-alertmanager.monitoring.svc.cluster.local:9093"
     assert cfg.ssh_key == "/secrets/alert-fixer-ssh/id_ed25519"
     assert cfg.ssh_target == "wizard@10.0.10.10"
 

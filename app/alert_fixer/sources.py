@@ -13,6 +13,7 @@ the loop injects.
 """
 import hashlib
 import json
+import logging
 import re
 import urllib.error
 import urllib.parse
@@ -22,6 +23,8 @@ from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 from app.alert_fixer.config import AlertFixerConfig
+
+log = logging.getLogger("alert_fixer")
 
 Source = Literal["prometheus", "loki"]
 
@@ -238,13 +241,15 @@ def fetch_poll(http: Http, cfg: AlertFixerConfig) -> Poll | None:
     neither rule source did. A failed poll changes nothing."""
     try:
         am = parse_alertmanager_alerts(http.get_json(f"{cfg.alertmanager_url}/api/v2/alerts?{_AM_QUERY}"))
-    except Exception:  # any failure is "no data"
+    except Exception as exc:  # any failure is "no data"
+        log.warning("alert fixer: Alertmanager did not answer: %s", exc)
         return None
 
     def rules(url: str) -> list[dict[str, str]] | None:
         try:
             return parse_rule_alerts(http.get_json(url))
-        except Exception:
+        except Exception as exc:
+            log.warning("alert fixer: %s did not answer: %s", url, exc)
             return None
 
     prom = rules(f"{cfg.prometheus_url}/api/v1/alerts")
@@ -258,5 +263,6 @@ def fetch_off(http: Http, cfg: AlertFixerConfig) -> list[str] | None:
     """The off list, or ``None`` when the notify adapter did not answer."""
     try:
         return parse_off(http.get_json(f"{cfg.notify_url}/agent-off"))
-    except Exception:
+    except Exception as exc:
+        log.warning("alert fixer: the notify adapter did not answer: %s", exc)
         return None

@@ -1,4 +1,5 @@
 """The alert fixer's sources: sanitizing, the label-subset join, the filters."""
+import logging
 from collections.abc import Mapping
 
 import pytest
@@ -176,6 +177,14 @@ def test_fetch_poll_queries_alertmanager_for_active_unsilenced_uninhibited() -> 
 def test_fetch_poll_fails_without_alertmanager() -> None:
     http = FakeHttp({"http://am": OSError("down"), "http://prom": rules_answer(alert())})
     assert fetch_poll(http, CFG) is None
+
+
+def test_a_source_that_does_not_answer_is_logged_with_its_reason(
+        caplog: pytest.LogCaptureFixture) -> None:
+    http = FakeHttp({"http://am": OSError("Name does not resolve")})
+    with caplog.at_level(logging.WARNING, logger="alert_fixer"):
+        assert fetch_poll(http, CFG) is None
+    assert "Name does not resolve" in caplog.text
 
 
 def test_fetch_poll_fails_when_no_rule_source_answers() -> None:

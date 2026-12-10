@@ -20,9 +20,9 @@ ENV_SSH_TARGET = "ALERT_FIXER_SSH_TARGET"
 
 DEFAULT_INTERVAL = 120
 DEFAULT_STATE = "/persistent/alert-fixer/state.json"
-DEFAULT_PROMETHEUS_URL = "http://prometheus-server.monitoring.svc"
-DEFAULT_LOKI_URL = "http://loki.monitoring.svc:3100"
-DEFAULT_ALERTMANAGER_URL = "http://prometheus-alertmanager.monitoring.svc:9093"
+DEFAULT_PROMETHEUS_URL = "http://prometheus-server.monitoring.svc.cluster.local"
+DEFAULT_LOKI_URL = "http://loki.monitoring.svc.cluster.local:3100"
+DEFAULT_ALERTMANAGER_URL = "http://prometheus-alertmanager.monitoring.svc.cluster.local:9093"
 DEFAULT_NOTIFY_URL = "http://notify-adapter.notify.svc.cluster.local:8080"
 DEFAULT_SSH_KEY = "/secrets/alert-fixer-ssh/id_ed25519"
 DEFAULT_SSH_KNOWN_HOSTS = "/secrets/alert-fixer-ssh/known_hosts"
