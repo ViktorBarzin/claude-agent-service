@@ -339,6 +339,13 @@ class StateStore:
             self._quarantine(str(exc))
             return State()
 
+    def read(self) -> State:
+        """The saved state, for a reader that is not the loop: it moves nothing
+        aside. Raises ``FileNotFoundError``, ``OSError`` or ``ValueError``."""
+        with open(self.path, encoding="utf-8") as handle:
+            raw: object = json.load(handle)
+        return from_json(raw)
+
     def save(self, state: State) -> None:
         directory = os.path.dirname(self.path) or "."
         os.makedirs(directory, exist_ok=True)

@@ -9,23 +9,42 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from subprocess import PIPE
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Header
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app import conversational, datenight_link, datenight_scout, intake, no_tools, reels_trending
+from app.alert_fixer import config as alert_fixer_config
+from app.alert_fixer import loop as alert_fixer_loop
+from app.alert_fixer import metrics as alert_fixer_metrics
+from app.alert_fixer.state import StateStore as AlertFixerStore
+from app.alert_fixer.state import to_json as alert_fixer_state_json
 from app.fixer import config as fixer_config
 from app.fixer import receiver as fixer_receiver
 from app.fixer.runlog import RunLog
 
 log = logging.getLogger(__name__)
 
-app = FastAPI(title="Claude Agent Service")
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Starts the alert fixer's loop where ALERT_FIXER_ENABLED=1, and stops it
+    with the app."""
+    task = start_alert_fixer()
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+
+
+app = FastAPI(title="Claude Agent Service", lifespan=_lifespan)
 
 API_TOKEN = os.environ.get("API_BEARER_TOKEN", "")
 
@@ -272,6 +291,7 @@ async def prepare_workspace(job_id: str) -> str:
         if GIT_CRYPT_KEY and os.path.exists(GIT_CRYPT_KEY):
             await _run("git-crypt", "unlock", GIT_CRYPT_KEY, cwd=job_dir, check=False)
     return job_dir
+
 
 
 async def cleanup_workspace(path: str | None) -> None:
@@ -619,6 +639,70 @@ def _submit_fixer_job(prompt: str, issue: str = "", agent: str | None = None) ->
         timeout_seconds=cfg.timeout_seconds,
         metadata={"source": "fixer", "issue": issue},
     ))
+
+
+class AlertFixerJobs:
+    """The alert fixer's way into the runner (C3): ``start_job`` and the
+    in-memory ``jobs`` registry. A job missing from ``jobs`` was lost, most
+    often to a pod restart."""
+
+    def start(self, prompt: str, run_id: str) -> str:
+        return start_job(ExecuteRequest(
+            prompt=prompt,
+            agent=alert_fixer_config.AGENT,
+            max_budget_usd=None,
+            timeout_seconds=alert_fixer_config.RUN_TIMEOUT_SECONDS,
+            metadata={"source": "alert-fixer", "run_id": run_id},
+        ))
+
+    def lookup(self, job_id: str) -> alert_fixer_loop.JobView | None:
+        job = jobs.get(job_id)
+        if job is None:
+            return None
+        output = job.get("output")
+        exit_code = job.get("exit_code")
+        return alert_fixer_loop.JobView(
+            status=str(job.get("status") or ""),
+            output=[str(line) for line in output] if isinstance(output, list) else [],
+            exit_code=exit_code if isinstance(exit_code, int) else None,
+            stderr=str(job.get("stderr") or ""),
+            error=str(job.get("error") or ""),
+        )
+
+
+def start_alert_fixer() -> asyncio.Task[None] | None:
+    """The alert fixer's background loop, only where ALERT_FIXER_ENABLED=1."""
+    cfg = alert_fixer_config.from_env()
+    if not cfg.enabled:
+        return None
+    store = AlertFixerStore(cfg.state_path)
+    ports = alert_fixer_loop.production_ports(cfg, AlertFixerJobs(), store)
+    return asyncio.create_task(alert_fixer_loop.run_forever(cfg, ports, store))
+
+
+@app.get("/metrics")
+async def metrics() -> PlainTextResponse:
+    """Prometheus text. Empty unless the alert fixer is on in this pod."""
+    body = ""
+    if alert_fixer_config.from_env().enabled:
+        body = alert_fixer_metrics.render(alert_fixer_loop.latest())
+    return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
+
+
+@app.get("/v1/alert-fixer/state")
+async def alert_fixer_state(
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    verify_token(authorization)
+    state = alert_fixer_loop.latest()
+    if state is None:
+        try:
+            state = AlertFixerStore(alert_fixer_config.from_env().state_path).read()
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="No alert fixer state")
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=500, detail=f"State unreadable: {exc}")
+    return alert_fixer_state_json(state)
 
 
 app.include_router(fixer_receiver.router)
