@@ -73,6 +73,14 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
         run: echo "sha=$(echo ${{ github.sha }} | cut -c1-8)" >> "$GITHUB_OUTPUT"
+      # The newest Claude Code release, as a build arg: its image layer is then
+      # reused until Claude Code ships, instead of rebuilt on every build.
+      - id: claude
+        run: |
+          V=$(curl -fsSL https://registry.npmjs.org/@anthropic-ai/claude-code/latest | grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4)
+          [ -n "$V" ] || { echo "could not read the Claude Code version from npm"; exit 1; }
+          echo "Claude Code $V"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -81,6 +89,8 @@ jobs:
           # Single-manifest images (no provenance/SBOM attestation children) so
           # registry retention can never orphan index children (ADR-0002).
           provenance: false
+          build-args: |
+            CLAUDE_CODE_VERSION=${{ steps.claude.outputs.version }}
           tags: |
             ghcr.io/viktorbarzin/claude-agent-service:${{ steps.meta.outputs.sha }}
             ghcr.io/viktorbarzin/claude-agent-service:latest

@@ -18,16 +18,6 @@ RUN apk add --no-cache gcc g++ musl-dev git \
 
 FROM alpine:3.23
 
-# The homelab CLI, from its own published image. Without it the agent reaches for
-# `kubectl logs` on one pod when `homelab logs query` would search every service
-# cluster-wide over 30 days in Loki, and it has no way to record or recall a
-# durable learning between runs — each run starts blind. Both are things every
-# human session on this box takes for granted.
-#
-# Both images are alpine-based, so the musl binary runs as-is; the CLI is built
-# CGO-free in golang:alpine.
-COPY --from=ghcr.io/viktorbarzin/infra-cli:latest /app/infra_cli /usr/local/bin/homelab
-
 # OpenTofu, not Terraform (infra ADR-0046): infra states are tofu-encrypted.
 # Keep in step with infra ci/Dockerfile TOFU_VERSION.
 ARG TOFU_VERSION=1.13.9
@@ -101,9 +91,6 @@ RUN curl -fsSL "https://releases.hashicorp.com/vault/${VAULT_VERSION}/vault_${VA
     && rm /tmp/vault.zip \
     && chmod +x /usr/local/bin/vault
 
-# Claude Code CLI
-RUN npm install -g @anthropic-ai/claude-code
-
 # bd (beads CLI), from the musl build stage at the top of this file.
 COPY --from=bd /out/bd /usr/local/bin/bd
 # bd 1.3 sends anonymous usage metrics to gastownhall-eventsapi.com unless this
@@ -122,6 +109,27 @@ RUN mkdir -p /tmp/terraform-plugin-cache && chmod 777 /tmp/terraform-plugin-cach
 # Python app
 COPY requirements.txt /srv/requirements.txt
 RUN pip install --no-cache-dir --break-system-packages -r /srv/requirements.txt
+
+# Claude Code CLI. The build workflow passes the newest release as
+# CLAUDE_CODE_VERSION, so this layer and the ones below it are rebuilt, and
+# unpacked again on the nodes, only when Claude Code ships a new version.
+# Unpinned, the layer was rebuilt on every build.
+ARG CLAUDE_CODE_VERSION=latest
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+# Layer order: everything above changes rarely, everything from here on changes
+# on most builds. infra-cli:latest is rebuilt several times a day, so it sits
+# here and not at the top, where each rebuild of it used to invalidate every
+# layer below it (~800 MB compressed per build, pulled again by every node).
+# The homelab CLI, from its own published image. Without it the agent reaches for
+# `kubectl logs` on one pod when `homelab logs query` would search every service
+# cluster-wide over 30 days in Loki, and it has no way to record or recall a
+# durable learning between runs — each run starts blind. Both are things every
+# human session on this box takes for granted.
+#
+# Both images are alpine-based, so the musl binary runs as-is; the CLI is built
+# CGO-free in golang:alpine.
+COPY --from=ghcr.io/viktorbarzin/infra-cli:latest /app/infra_cli /usr/local/bin/homelab
 
 COPY app/ /srv/app/
 
