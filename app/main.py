@@ -715,7 +715,7 @@ async def metrics() -> PlainTextResponse:
     """Prometheus text. Empty unless the alert fixer is on in this pod."""
     body = ""
     if alert_fixer_config.from_env().enabled:
-        body = alert_fixer_metrics.render(alert_fixer_loop.latest())
+        body = alert_fixer_metrics.render(alert_fixer_loop.latest(), time.time())
     return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
 

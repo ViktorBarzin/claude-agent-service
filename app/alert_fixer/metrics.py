@@ -10,12 +10,15 @@ def _num(value: float | int | None) -> str:
     return repr(float(value)) if isinstance(value, float) else str(value or 0)
 
 
-def render(state: State | None) -> str:
+def render(state: State | None, now: float) -> str:
     s = state or State()
     counts = {name: 0 for name in _STATES}
     for rec in s.records.values():
         if rec.state in counts:
             counts[rec.state] += 1
+    ready = sum(1 for rec in s.records.values()
+                if rec.state == "queued" and rec.eligible
+                and (rec.backoff_until is None or rec.backoff_until <= now))
     lines = [
         "# HELP alert_fixer_last_poll_success_timestamp_seconds When a poll last succeeded.",
         "# TYPE alert_fixer_last_poll_success_timestamp_seconds gauge",
@@ -26,6 +29,9 @@ def render(state: State | None) -> str:
         "# HELP alert_fixer_alerts Alertnames in each state.",
         "# TYPE alert_fixer_alerts gauge",
         *(f'alert_fixer_alerts{{state="{name}"}} {counts[name]}' for name in _STATES),
+        "# HELP alert_fixer_ready_alerts Queued alertnames a run could take now (eligible, past backoff).",
+        "# TYPE alert_fixer_ready_alerts gauge",
+        f"alert_fixer_ready_alerts {ready}",
         "# HELP alert_fixer_runs_total Runs that ended, by result.",
         "# TYPE alert_fixer_runs_total counter",
         *(f'alert_fixer_runs_total{{result="{r}"}} {s.runs_total.get(r, 0)}' for r in _RUN_RESULTS),

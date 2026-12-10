@@ -23,7 +23,8 @@ def sample_state() -> State:
         records={
             "A": AlertRecord(alertname="A", state="running",
                              history=[HistoryEntry(NOW, "deferred", "s", "aaaaaaaaaaaa")]),
-            "B": AlertRecord(alertname="B", state="queued"),
+            "B": AlertRecord(alertname="B", state="queued", eligible=True),
+            "D": AlertRecord(alertname="D", state="queued", eligible=True, backoff_until=NOW + 60),
             "C": AlertRecord(alertname="C", state="escalated",
                              history=[HistoryEntry(NOW, "stuck", "q", "bbbbbbbbbbbb")]),
         },
@@ -67,11 +68,12 @@ def test_the_adapter_reads_the_runners_job_record() -> None:
 
 # ---------------------------------------------------------------- metrics #
 def test_metrics_render_every_series_c4_names(latest_state: State) -> None:
-    text = metrics.render(latest_state)
+    text = metrics.render(latest_state, NOW)
     for line in [
         f"alert_fixer_last_poll_success_timestamp_seconds {NOW}",
         f"alert_fixer_last_run_start_timestamp_seconds {NOW - 60}",
-        'alert_fixer_alerts{state="queued"} 1',
+        'alert_fixer_alerts{state="queued"} 2',
+        "alert_fixer_ready_alerts 1",
         'alert_fixer_alerts{state="running"} 1',
         'alert_fixer_alerts{state="watching"} 0',
         'alert_fixer_alerts{state="escalated"} 1',
@@ -87,7 +89,7 @@ def test_metrics_render_every_series_c4_names(latest_state: State) -> None:
 
 
 def test_metrics_before_the_first_tick_are_zero() -> None:
-    assert "alert_fixer_last_poll_success_timestamp_seconds 0" in metrics.render(None)
+    assert "alert_fixer_last_poll_success_timestamp_seconds 0" in metrics.render(None, NOW)
 
 
 @pytest.mark.asyncio
@@ -106,7 +108,7 @@ async def test_metrics_endpoint_needs_no_token_when_on(monkeypatch: pytest.Monke
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/metrics")
     assert response.status_code == 200
-    assert 'alert_fixer_alerts{state="queued"} 1' in response.text
+    assert 'alert_fixer_alerts{state="queued"} 2' in response.text
     assert response.headers["content-type"].startswith("text/plain")
 
 
@@ -162,7 +164,7 @@ def test_show_prints_the_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
     StateStore(str(path)).save(sample_state())
     monkeypatch.setenv("ALERT_FIXER_STATE", str(path))
     assert cli.main(["show"]) == 0
-    assert set(json.loads(capsys.readouterr().out)["records"]) == {"A", "B", "C"}
+    assert set(json.loads(capsys.readouterr().out)["records"]) == {"A", "B", "C", "D"}
 
 
 def test_show_with_a_run_id_narrows_to_that_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
