@@ -7,7 +7,7 @@
 # A BD_VERSION bump changes the schema the shared beads database needs. Read
 # the release notes and docs/runbooks/beads-bd-upgrade.md in the infra repo
 # before changing it: every bd client on the server has to move together.
-FROM golang:1.26.9-alpine3.23 AS bd
+FROM golang:1.26.9-alpine3.23@sha256:6750308561953d451210ed1a8086d36c8c8bdcbf672d38d9d0d424b8a7a0216c AS bd
 ARG BD_VERSION=1.3.1
 ARG BD_COMMIT=c1c4b642ac1c08d8c828007a1c2f96e47e43ef7c
 RUN apk add --no-cache gcc g++ musl-dev git \
@@ -16,7 +16,7 @@ RUN apk add --no-cache gcc g++ musl-dev git \
        "github.com/steveyegge/beads/cmd/bd@v${BD_VERSION}" \
     && /out/bd version
 
-FROM alpine:3.23
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
 # OpenTofu, not Terraform (infra ADR-0046): infra states are tofu-encrypted.
 # Keep in step with infra ci/Dockerfile TOFU_VERSION.
@@ -129,7 +129,7 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 #
 # Both images are alpine-based, so the musl binary runs as-is; the CLI is built
 # CGO-free in golang:alpine.
-COPY --from=ghcr.io/viktorbarzin/infra-cli:latest /app/infra_cli /usr/local/bin/homelab
+COPY --from=ghcr.io/viktorbarzin/infra-cli:latest@sha256:6fca818afa7075c9ec0ccf6c125adc27d3c89c9238ecb18a48fc52435358a2ad /app/infra_cli /usr/local/bin/homelab
 
 COPY app/ /srv/app/
 
