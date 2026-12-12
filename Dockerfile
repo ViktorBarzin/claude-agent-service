@@ -16,7 +16,7 @@ RUN apk add --no-cache gcc g++ musl-dev git \
        "github.com/steveyegge/beads/cmd/bd@v${BD_VERSION}" \
     && /out/bd version
 
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # OpenTofu, not Terraform (infra ADR-0046): infra states are tofu-encrypted.
 # Keep in step with infra ci/Dockerfile TOFU_VERSION.
