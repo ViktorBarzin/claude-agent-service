@@ -172,3 +172,51 @@ async def test_execute_accepts_correct_bearer_token(drain):
                     )
                     await drain()
     assert response.status_code == 202
+
+
+# ------------------------------------------------------------ disk breaker #
+class _HeldBreaker:
+    """A breaker whose last answer was a firing disk alert."""
+
+    enabled = True
+
+    def __init__(self, reasons):
+        self._reasons = reasons
+
+    def reasons(self):
+        return list(self._reasons)
+
+    def check(self):
+        from app.disk_breaker import BreakerOpen
+        if self._reasons:
+            raise BreakerOpen(self._reasons)
+
+
+def test_start_job_refuses_every_job_while_the_breaker_is_open(monkeypatch):
+    from app.disk_breaker import BreakerOpen
+    monkeypatch.setattr(app_main, "disk_breaker", _HeldBreaker(["DevvmIOStalled"]))
+    with pytest.raises(BreakerOpen):
+        app_main.start_job(ExecuteRequest(prompt="p", agent="a"))
+    assert app_main.jobs == {}
+    assert app_main.inflight_queued == 0
+
+
+@pytest.mark.asyncio
+async def test_execute_answers_503_with_the_alerts_holding_it(auth_header, monkeypatch):
+    monkeypatch.setattr(app_main, "disk_breaker", _HeldBreaker(["HDDSaturated"]))
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/execute", json={"prompt": "p", "agent": "a"},
+                                     headers=auth_header)
+    assert response.status_code == 503
+    assert "HDDSaturated" in response.json()["detail"]
+    assert app_main.jobs == {}
+
+
+@pytest.mark.asyncio
+async def test_health_shows_the_breaker(monkeypatch):
+    monkeypatch.setattr(app_main, "disk_breaker", _HeldBreaker(["DevvmIOStalled"]))
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/health")
+    assert response.json()["breaker"] == ["DevvmIOStalled"]

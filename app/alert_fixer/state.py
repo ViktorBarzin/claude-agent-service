@@ -125,6 +125,9 @@ class State:
     last_run_start: float | None = None
     runs_total: dict[str, int] = field(default_factory=dict)
     escalations_total: dict[str, int] = field(default_factory=dict)
+    #: When each escalation of the last 24 hours went out; the daily budget
+    #: counts these.
+    escalations_sent_at: list[float] = field(default_factory=list)
     version: int = SCHEMA_VERSION
 
     def record(self, alertname: str) -> AlertRecord:
@@ -307,6 +310,8 @@ def from_json(raw: object) -> State:
         last_run_start=_opt_num(d.get("last_run_start"), "last_run_start"),
         runs_total=_counts(d.get("runs_total"), "runs_total"),
         escalations_total=_counts(d.get("escalations_total"), "escalations_total"),
+        escalations_sent_at=[_num(t, "escalations_sent_at") for t in
+                             _list(d.get("escalations_sent_at"), "escalations_sent_at")],
         version=version,
     )
 

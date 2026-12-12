@@ -83,6 +83,7 @@ class Harness:
         self.escalate_error: Exception | None = None
         self.busy = False
         self.busy_checks = 0
+        self.held: list[str] = []
         self.saved: list[State] = []
         self.now = NOW
         self.ids = 0
@@ -104,7 +105,8 @@ class Harness:
 
     def ports(self) -> Ports:
         return Ports(http=self.http, jobs=self.jobs, escalate=self.escalate,
-                     infra_busy=self.infra_busy, save=self.saved.append,
+                     infra_busy=self.infra_busy, held=lambda: list(self.held),
+                     save=self.saved.append,
                      clock=lambda: self.now, new_id=self.new_id)
 
     async def tick(self, advance: float = 120.0) -> State:
@@ -303,6 +305,55 @@ async def test_a_failed_escalation_is_retried_on_later_ticks(h: Harness) -> None
     assert s.pending_escalations == []
     assert s.records["A"].escalation_link == "https://t3/thread/1"
     assert s.escalations_total == {"failed": 1, "ok": 1}
+
+
+# ------------------------------------------------------------ disk breaker #
+@pytest.mark.asyncio
+async def test_an_open_breaker_starts_no_run(h: Harness) -> None:
+    h.held = ["DevvmIOStalled"]
+    h.http.firing = [labels("DevvmIOStalled")]
+    s = await h.tick()
+    assert h.jobs.started == []
+    assert s.run is None
+    assert s.records["DevvmIOStalled"].state == "queued"
+    h.held = []
+    s = await h.tick()
+    assert len(h.jobs.started) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_open_breaker_holds_escalations_until_it_closes(h: Harness) -> None:
+    h.http.firing = [labels("A")]
+    await h.tick()
+    h.finish("job1", {"alertname": "A", "verdict": "stuck", "question": "q"})
+    h.held = ["HDDSaturated"]
+    s = await h.tick()
+    assert h.escalations == []
+    assert len(s.pending_escalations) == 1
+    h.held = []
+    s = await h.tick()
+    assert len(h.escalations) == 1
+    assert s.pending_escalations == []
+
+
+async def _escalate(h: Harness, name: str) -> State:
+    h.http.firing = [labels(name)]
+    s = await h.tick()
+    assert s.run is not None and s.run.job_id is not None
+    h.finish(s.run.job_id, {"alertname": name, "verdict": "stuck", "question": "q"})
+    return await h.tick()
+
+
+@pytest.mark.asyncio
+async def test_at_most_three_escalation_threads_a_day(h: Harness) -> None:
+    for name in ("A", "B", "C", "D"):
+        s = await _escalate(h, name)
+    assert len(h.escalations) == 3
+    assert len(s.pending_escalations) == 1
+    h.now += 86400
+    s = await h.tick()
+    assert len(h.escalations) == 4
+    assert s.pending_escalations == []
 
 
 # --------------------------------------------------------------- the loop #

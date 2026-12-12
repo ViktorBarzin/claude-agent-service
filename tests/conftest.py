@@ -3,6 +3,8 @@ import os
 
 os.environ.setdefault("API_BEARER_TOKEN", "test-token")
 os.environ.setdefault("WORKSPACE_DIR", "/tmp/test-workspace")
+# The disk breaker asks Prometheus; tests that need it build their own.
+os.environ.setdefault("AGENT_BREAKER_ENABLED", "0")
 
 import pytest
 

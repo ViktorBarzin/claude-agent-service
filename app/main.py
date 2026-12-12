@@ -24,7 +24,11 @@ from app.alert_fixer import config as alert_fixer_config
 from app.alert_fixer import loop as alert_fixer_loop
 from app.alert_fixer import metrics as alert_fixer_metrics
 from app.alert_fixer.state import StateStore as AlertFixerStore
+from app.alert_fixer.sources import UrllibHttp
 from app.alert_fixer.state import to_json as alert_fixer_state_json
+from app.disk_breaker import BreakerOpen
+from app.disk_breaker import from_env as disk_breaker_from_env
+from app.disk_breaker import run_forever as disk_breaker_loop
 from app.fixer import config as fixer_config
 from app.fixer import receiver as fixer_receiver
 from app.fixer.runlog import RunLog
@@ -34,14 +38,17 @@ log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Starts the alert fixer's loop where ALERT_FIXER_ENABLED=1, and stops it
-    with the app."""
+    """Starts the disk breaker's refresh and, where ALERT_FIXER_ENABLED=1, the
+    alert fixer's loop, and stops both with the app."""
+    breaker_task = (asyncio.create_task(disk_breaker_loop(disk_breaker))
+                    if disk_breaker.enabled else None)
     task = start_alert_fixer()
     try:
         yield
     finally:
-        if task is not None:
-            task.cancel()
+        for t in (task, breaker_task):
+            if t is not None:
+                t.cancel()
 
 
 app = FastAPI(title="Claude Agent Service", lifespan=_lifespan)
@@ -108,6 +115,8 @@ jobs: dict[str, dict] = {}
 # local clone + unlock + rm), NOT for the agent run itself.
 execution_semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
 git_lock = asyncio.Lock()
+# No job starts while the shared disk is saturated (app/disk_breaker.py).
+disk_breaker = disk_breaker_from_env(UrllibHttp(timeout=10.0).get_json, os.environ)
 inflight_active = 0
 inflight_queued = 0
 _last_fetch_epoch = 0.0
@@ -626,6 +635,7 @@ async def health():
         "active": inflight_active,
         "queued": inflight_queued,
         "capacity": MAX_CONCURRENCY,
+        "breaker": disk_breaker.reasons(),
     }
 
 
@@ -637,7 +647,10 @@ def start_job(request: ExecuteRequest) -> str:
     slot accounting, same ``jobs`` record, same background worker. Raises
     ``RuntimeError`` when the queue is full; the HTTP caller maps that to 429 and
     the receiver lets it surface (an un-dispatched run must not be labelled).
+    Raises ``BreakerOpen``, also a ``RuntimeError``, while the disk breaker is
+    open; the HTTP caller maps that to 503.
     """
+    disk_breaker.check()
     if not _reserve_queue_slot():
         raise RuntimeError("queue full")
 
@@ -706,7 +719,8 @@ def start_alert_fixer() -> asyncio.Task[None] | None:
     if not cfg.enabled:
         return None
     store = AlertFixerStore(cfg.state_path)
-    ports = alert_fixer_loop.production_ports(cfg, AlertFixerJobs(), store)
+    ports = alert_fixer_loop.production_ports(cfg, AlertFixerJobs(), store,
+                                              held=disk_breaker.reasons)
     return asyncio.create_task(alert_fixer_loop.run_forever(cfg, ports, store))
 
 
@@ -751,6 +765,8 @@ async def execute(
     verify_token(authorization)
     try:
         job_id = start_job(request)
+    except BreakerOpen as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     except RuntimeError:
         raise HTTPException(status_code=429, detail="Queue full")
     return {"job_id": job_id, "status": "queued"}

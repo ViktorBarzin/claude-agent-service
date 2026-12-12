@@ -6,6 +6,7 @@ from app.alert_fixer import transitions as t
 from app.alert_fixer.sources import Poll, build_poll
 from app.alert_fixer.state import AlertRecord, HistoryEntry, PendingEscalation, PendingSilence, State
 from app.alert_fixer.transitions import (
+    ESCALATIONS_PER_DAY,
     JobFailed,
     JobFinished,
     JobLost,
@@ -14,6 +15,7 @@ from app.alert_fixer.transitions import (
     apply_poll,
     escalation_failed,
     escalation_sent,
+    escalations_left,
     mark_started,
     needs_job,
     plan_batch,
@@ -437,7 +439,7 @@ def test_a_new_instance_of_an_escalated_alert_is_only_recorded() -> None:
 
 def test_an_escalated_alert_that_resolves_goes_idle_and_can_fire_again() -> None:
     s = finish(running("A"), {"alertname": "A", "verdict": "stuck", "question": "q"})
-    s = escalation_sent(s, RUN, "https://t3/thread/1")
+    s = escalation_sent(s, RUN, "https://t3/thread/1", NOW)
     assert s.records["A"].escalation_link == "https://t3/thread/1"
     for i in range(1, 4):
         s = apply_poll(s, EMPTY, NOW + i * 120, "e")
@@ -482,10 +484,18 @@ def test_a_failed_escalation_stays_for_the_next_tick_and_is_counted() -> None:
     s = escalation_failed(s, "abcdefabcdef")
     assert s.pending_escalations[0].attempts == 1
     assert s.escalations_total == {"failed": 1}
-    s = escalation_sent(s, "abcdefabcdef", "link")
+    s = escalation_sent(s, "abcdefabcdef", "link", NOW)
     assert s.pending_escalations == []
     assert s.escalations_total == {"failed": 1, "ok": 1}
     assert s.records["A"].escalation_link == "link"
+    assert s.escalations_sent_at == [NOW]
+
+
+def test_the_escalation_budget_counts_the_last_24_hours() -> None:
+    s = State(escalations_sent_at=[NOW - DAY - 1, NOW - 60, NOW - 30])
+    assert escalations_left(s, NOW) == ESCALATIONS_PER_DAY - 2
+    s = State(escalations_sent_at=[NOW - 3, NOW - 2, NOW - 1])
+    assert escalations_left(s, NOW) == 0
 
 
 # ------------------------------------------------------------------ purity #

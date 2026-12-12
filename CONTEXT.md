@@ -260,8 +260,17 @@ One T3 thread for Viktor per run, opened by SSH to the devvm's forced command
 `t3-escalate`, with the sanitized alerts, their history and the run's final
 message. Raised by `stuck`, a refused silence, the second fix or silence in a row
 that did not hold, 3 `cleared` or `deferred` in 24 h, or 2 failed runs. A failed
-send is retried on later ticks.
+send is retried on later ticks. At most 3 go out in 24 h; the rest wait in the
+fixer's record.
 _Avoid_: "doorbell" (that is the issue fixer's ntfy message; this sends none).
+
+**Disk breaker**:
+The check in `start_job` that refuses every job while a disk alert on the
+shared spindle fires: `DevvmIOStalled`, `HDDSaturated`, `HDDReadLatencyHigh` or
+`NodeHighIOWait`, `sdd` left out. It also holds the **Alert fixer**'s runs and
+**Alert escalations**. It reads Prometheus every 30 s; no answer holds jobs too.
+`AGENT_BREAKER_ENABLED=0` turns it off, `AGENT_BREAKER_ALERTS` names the alerts.
+_Avoid_: "brake" (that stops the issue fixer by hand; this one trips by itself).
 
 ## Relationships
 

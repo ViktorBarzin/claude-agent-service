@@ -38,12 +38,19 @@ def full_state() -> State:
                                                final_text="t", attempts=2)],
         last_poll_success=7.0, last_run_start=5.0,
         runs_total={"completed": 3}, escalations_total={"ok": 1, "failed": 2},
+        escalations_sent_at=[6.5],
     )
 
 
 def test_state_round_trips_through_json() -> None:
     state = full_state()
     assert from_json(json.loads(json.dumps(to_json(state)))) == state
+
+
+def test_a_file_from_before_the_escalation_budget_reads_with_none_sent() -> None:
+    raw = to_json(full_state())
+    del raw["escalations_sent_at"]
+    assert from_json(json.loads(json.dumps(raw))).escalations_sent_at == []
 
 
 def test_store_round_trips_through_the_file(tmp_path: Path) -> None:

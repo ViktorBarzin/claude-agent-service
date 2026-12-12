@@ -49,6 +49,11 @@ GONE_AFTER_POLLS = 3
 BATCH_MAX = 10
 DEFAULT_WATCH_SECONDS = 2 * 3600
 MAX_WATCH_SECONDS = 8 * 86400
+#: Each escalation opens an Opus thread on the devvm. On 2026-12-12 the
+#: fixer opened 8 in one day while the devvm's disk was saturated, and the
+#: threads added to the load. Past this budget, escalations wait their turn.
+ESCALATIONS_PER_DAY = 3
+ESCALATION_WINDOW_SECONDS = 86400
 DEFERRED_BACKOFF_SECONDS = 30 * 60
 CLEARED_BACKOFF_SECONDS = 6 * 3600
 REPEAT_WINDOW_SECONDS = 86400
@@ -396,12 +401,20 @@ def silence_failed(state: State, alertname: str, run_id: str, reason: str, now: 
     return s
 
 
-def escalation_sent(state: State, escalation_id: str, link: str) -> State:
+def escalations_left(state: State, now: float) -> int:
+    """How many more escalation threads may open before 24 hours pass."""
+    recent = sum(1 for t in state.escalations_sent_at if now - t < ESCALATION_WINDOW_SECONDS)
+    return max(0, ESCALATIONS_PER_DAY - recent)
+
+
+def escalation_sent(state: State, escalation_id: str, link: str, now: float) -> State:
     s = copy.deepcopy(state)
     esc = next((e for e in s.pending_escalations if e.escalation_id == escalation_id), None)
     if esc is None:
         return s
     s.pending_escalations.remove(esc)
+    s.escalations_sent_at = [t for t in s.escalations_sent_at
+                             if now - t < ESCALATION_WINDOW_SECONDS] + [now]
     for name in esc.reasons:
         rec = s.records.get(name)
         if rec is not None and rec.state == "escalated":

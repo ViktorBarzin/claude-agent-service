@@ -5,9 +5,13 @@ A tick reads the world, folds it into the state with the pure functions in
 
   1. the off list (last good copy kept) and one poll of the alert sources;
   2. the in-flight job, read from the runner's in-memory ``jobs``;
-  3. the silences waiting to be created, then the escalations waiting to be sent;
+  3. the silences waiting to be created, then the escalations waiting to be
+     sent, at most ``ESCALATIONS_PER_DAY`` in 24 hours;
   4. a save, then, when a run is due and the issue fixer does not hold infra,
      a new job through ``start_job``, and a second save.
+
+While the disk breaker is open (``app.disk_breaker``), steps 3's escalations
+and 4's new job wait; polls, job reads and silences go on.
 
 Every IO port is injected (``Ports``), so a tick runs against fakes in tests.
 Blocking calls go to a worker thread; ``start_job`` and the job lookup stay on
@@ -39,6 +43,7 @@ from app.alert_fixer.transitions import (
     apply_poll,
     escalation_failed,
     escalation_sent,
+    escalations_left,
     mark_started,
     needs_job,
     plan_batch,
@@ -80,6 +85,8 @@ class Ports:
     jobs: Jobs
     escalate: Callable[[bytes], str]
     infra_busy: Callable[[], bool]
+    #: Why the disk breaker holds agents now; empty when it does not.
+    held: Callable[[], list[str]]
     save: Callable[[State], None]
     clock: Callable[[], float] = time.time
     new_id: Callable[[], str] = lambda: uuid.uuid4().hex[:12]
@@ -152,8 +159,12 @@ async def _create_silences(state: State, cfg: AlertFixerConfig, ports: Ports, no
     return state
 
 
-async def _send_escalations(state: State, ports: Ports) -> State:
+async def _send_escalations(state: State, ports: Ports, now: float) -> State:
     for esc in list(state.pending_escalations):
+        if escalations_left(state, now) == 0:
+            log.info("alert fixer: the day's escalations are used; %d wait",
+                     len(state.pending_escalations))
+            break
         payload = escalation_payload(state, esc)
         try:
             link = await asyncio.to_thread(ports.escalate, payload)
@@ -162,7 +173,7 @@ async def _send_escalations(state: State, ports: Ports) -> State:
             state = escalation_failed(state, esc.escalation_id)
             continue
         log.info("alert fixer: escalated %s as %s", ",".join(esc.reasons), link)
-        state = escalation_sent(state, esc.escalation_id, link)
+        state = escalation_sent(state, esc.escalation_id, link, now)
     return state
 
 
@@ -178,10 +189,15 @@ async def tick(state: State, cfg: AlertFixerConfig, ports: Ports) -> State:
         state = apply_job(state, observe(ports.jobs.lookup(state.run.job_id)), now)
 
     state = await _create_silences(state, cfg, ports, now)
-    state = await _send_escalations(state, ports)
+    held = ports.held()
+    if held:
+        log.info("alert fixer: disk breaker open (%s); no escalation and no run",
+                 ", ".join(held))
+    else:
+        state = await _send_escalations(state, ports, now)
     await asyncio.to_thread(ports.save, state)
 
-    if not needs_job(state, now):
+    if held or not needs_job(state, now):
         return state
     if await asyncio.to_thread(ports.infra_busy):
         log.info("alert fixer: an issue fixer run holds infra; the run waits")
@@ -255,11 +271,13 @@ def infra_busy_check() -> Callable[[], bool]:
     return check
 
 
-def production_ports(cfg: AlertFixerConfig, jobs: Jobs, store: StateStore) -> Ports:
+def production_ports(cfg: AlertFixerConfig, jobs: Jobs, store: StateStore,
+                     held: Callable[[], list[str]]) -> Ports:
     return Ports(
         http=UrllibHttp(),
         jobs=jobs,
         escalate=lambda payload: escalate_over_ssh(cfg, payload),
         infra_busy=infra_busy_check(),
+        held=held,
         save=store.save,
     )
