@@ -26,6 +26,6 @@ Autonomous runs push to master and answer a red pipeline with another run, never
 
 CONTEXT.md defines the words (Fixer run, Repo profile, Error, Verdict, Cycle and the rest). Code, prompts, specs and commits use them with those meanings.
 
-Working rules for agents live in AGENTS.md; this file holds only what a plan for this repo must respect.
+Working rules for agents live in CONTEXT.md and docs/adr; this file holds only what a plan for this repo must respect.
 
 **Version**: 1.0.0 | **Ratified**: 2026-12-12 | **Last Amended**: 2026-12-12
