@@ -129,7 +129,7 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 #
 # Both images are alpine-based, so the musl binary runs as-is; the CLI is built
 # CGO-free in golang:alpine.
-COPY --from=ghcr.io/viktorbarzin/infra-cli:latest@sha256:9228ad5853de9f2c0008526af854410cc0a6c3e323fea9e3eb858bc1f08a67f4 /app/infra_cli /usr/local/bin/homelab
+COPY --from=ghcr.io/viktorbarzin/infra-cli:latest@sha256:046fb1da0abaec3418e93fa8d17109100ba273e148d9c7c8ef967f581cdd77c5 /app/infra_cli /usr/local/bin/homelab
 
 COPY app/ /srv/app/
 
