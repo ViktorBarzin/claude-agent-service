@@ -238,3 +238,11 @@ def test_the_avoid_list_is_capped_and_cleaned(client):
     assert seen["avoid"][0] == "Kiln"
     assert len(seen["avoid"]) <= datenight_scout.MAX_AVOID
     assert all(0 < len(v) <= 120 for v in seen["avoid"])
+
+
+def test_the_environment_keeps_the_agent_pool_address_and_key():
+    # specs 003-agent-pool in infra: the agent reaches Claude through the Pool.
+    env = {"PATH": "/bin", "ANTHROPIC_BASE_URL": "http://pool:8317",
+           "ANTHROPIC_AUTH_TOKEN": "pool-key", "VAULT_TOKEN": "z"}
+    assert datenight_scout.scrubbed_env(env) == {"PATH": "/bin", "ANTHROPIC_BASE_URL": "http://pool:8317",
+                                       "ANTHROPIC_AUTH_TOKEN": "pool-key"}

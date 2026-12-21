@@ -363,7 +363,7 @@ async def test_a_run_clones_writes_runs_and_cleans_up(monkeypatch):
     assert claude["cwd"] == clone["argv"][-1]
     assert claude["report_files"] == ["evidence.md", "report.json"]
     assert "--dangerously-skip-permissions" not in claude["argv"]
-    assert set(claude["env"]) <= {"PATH", "HOME", "LANG", "CLAUDE_CODE_OAUTH_TOKEN"}
+    assert set(claude["env"]) <= {*intake.ENV_KEEP, *intake.CLAUDE_CREDENTIAL_ENV}
     assert b"report/report.json" in claude["proc"].stdin_data
     # The workspace is gone afterwards.
     assert not os.path.exists(claude["cwd"])
@@ -474,3 +474,11 @@ def test_the_old_f1_report_path_is_gone(client):
     """The tv server reports to /v1/intake/tv-report since the 2026-11-01
     cutover; the f1-report path it replaced no longer exists."""
     assert client.post("/v1/intake/f1-report", json=_body(), headers=_auth()).status_code == 404
+
+
+def test_the_environment_keeps_the_agent_pool_address_and_key():
+    # specs 003-agent-pool in infra: the agent reaches Claude through the Pool.
+    env = {"PATH": "/bin", "ANTHROPIC_BASE_URL": "http://pool:8317",
+           "ANTHROPIC_AUTH_TOKEN": "pool-key", "VAULT_TOKEN": "z"}
+    assert intake.scrubbed_env(env) == {"PATH": "/bin", "ANTHROPIC_BASE_URL": "http://pool:8317",
+                                       "ANTHROPIC_AUTH_TOKEN": "pool-key"}

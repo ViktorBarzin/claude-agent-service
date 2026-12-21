@@ -185,3 +185,11 @@ def test_parse_songs_refuses_prose_without_json():
     out = json.dumps({"type": "result", "is_error": False, "result": "1. Tate McRae - Housewife", "structured_output": None})
     with pytest.raises(RuntimeError):
         reels_trending.parse_songs(out)
+
+
+def test_the_environment_keeps_the_agent_pool_address_and_key():
+    # specs 003-agent-pool in infra: the agent reaches Claude through the Pool.
+    env = {"PATH": "/bin", "ANTHROPIC_BASE_URL": "http://pool:8317",
+           "ANTHROPIC_AUTH_TOKEN": "pool-key", "VAULT_TOKEN": "z"}
+    assert reels_trending.scrubbed_env(env) == {"PATH": "/bin", "ANTHROPIC_BASE_URL": "http://pool:8317",
+                                       "ANTHROPIC_AUTH_TOKEN": "pool-key"}

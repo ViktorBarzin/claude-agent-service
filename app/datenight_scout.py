@@ -50,7 +50,9 @@ MIN_IDEAS = 3
 CATEGORIES = ("shows", "food", "classes", "active")
 
 ENV_KEEP = ("PATH", "HOME", "LANG")
-CLAUDE_CREDENTIAL_ENV = ("CLAUDE_CODE_OAUTH_TOKEN",)
+# The Claude sign-in, or the agent pool's address and this service's key to it,
+# which Claude Code prefers when set (infra specs/003-agent-pool).
+CLAUDE_CREDENTIAL_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
 
 _FIELDS = {
     "title": {"type": "string"},
