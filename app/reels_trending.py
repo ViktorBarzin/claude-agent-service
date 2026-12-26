@@ -33,6 +33,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from app.intake import parse_agent
+from app.model_aliases import MODEL_ALIAS_ENV
 
 log = logging.getLogger(__name__)
 
@@ -125,7 +126,8 @@ def argv(agent: dict, model: str | None) -> list[str]:
 
 
 def scrubbed_env(environ) -> dict[str, str]:
-    return {k: environ[k] for k in (*ENV_KEEP, *CLAUDE_CREDENTIAL_ENV) if k in environ}
+    return {k: environ[k] for k in (*ENV_KEEP, *CLAUDE_CREDENTIAL_ENV, *MODEL_ALIAS_ENV)
+            if k in environ}
 
 
 _PROMPT = """\

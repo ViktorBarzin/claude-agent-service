@@ -29,6 +29,7 @@ from app.alert_fixer.state import to_json as alert_fixer_state_json
 from app.disk_breaker import BreakerOpen
 from app.disk_breaker import from_env as disk_breaker_from_env
 from app.disk_breaker import run_forever as disk_breaker_loop
+from app import model_aliases
 from app.fixer import config as fixer_config
 from app.fixer import receiver as fixer_receiver
 from app.fixer.runlog import RunLog
@@ -38,15 +39,18 @@ log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Starts the disk breaker's refresh and, where ALERT_FIXER_ENABLED=1, the
-    alert fixer's loop, and stops both with the app."""
+    """Starts the disk breaker's refresh, the model-alias check and, where
+    ALERT_FIXER_ENABLED=1, the alert fixer's loop, and stops them with the app."""
     breaker_task = (asyncio.create_task(disk_breaker_loop(disk_breaker))
                     if disk_breaker.enabled else None)
+    # Before the first request, so no agent starts on a model the pool lacks.
+    await model_aliases.refresh_now()
+    aliases_task = asyncio.create_task(model_aliases.run_forever())
     task = start_alert_fixer()
     try:
         yield
     finally:
-        for t in (task, breaker_task):
+        for t in (task, breaker_task, aliases_task):
             if t is not None:
                 t.cancel()
 
@@ -85,10 +89,11 @@ FETCH_DEBOUNCE_SECONDS = int(os.environ.get("FETCH_DEBOUNCE_SECONDS", "15"))
 # produce a company deep-dive report" and returned nothing. The CLI's default
 # agent has a broader tool surface than recruiter-triage's anyway
 # (WebSearch, WebFetch, Read, Grep, Glob, Bash) and no persona of its own.
-# Bare aliases auto-roll forward to the latest published version of each
-# family. The Claude CLI resolves `haiku` → `claude-haiku-4-5-20251001`
-# (and bumps it when Anthropic ships a newer Haiku) — letting us avoid
-# version bumps on every release. Add a specific date-suffixed string here
+# Bare aliases roll forward to the newest model of each family that the agent
+# pool answers for: app/model_aliases.py checks the pool hourly and sets
+# ANTHROPIC_DEFAULT_<FAMILY>_MODEL, which the Claude CLI reads to resolve
+# `opus`, `sonnet` and `haiku`. A model Anthropic has shipped but the pool cannot
+# serve yet is skipped, so callers never need a version bump. Add a specific date-suffixed string here
 # only if a caller needs to pin against an upcoming roll-forward.
 SUPPORTED_MODELS: frozenset[str] = frozenset({
     "haiku",
