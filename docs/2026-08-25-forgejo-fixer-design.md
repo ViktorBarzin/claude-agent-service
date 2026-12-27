@@ -216,7 +216,7 @@ What went in:
 | Forgejo adapter satisfying the existing tracker port | `app/fixer/forgejo.py` |
 | Run state as a hidden footer on the run's own comment | `app/fixer/runstate.py` |
 | One-shot `/execute` behind the loop's T3-shaped ports | `app/fixer/execute_client.py` |
-| CI verdict (Woodpecker decisive, GHA stage optional) | `app/fixer/ci.py` |
+| CI verdict (infra's apply marker decisive, GHA stage optional) | `app/fixer/ci.py` |
 | The tick: drain the queue, drive in-flight runs | `app/fixer/tick.py` |
 | Doorbell over ntfy, write-only to one topic | `app/fixer/ntfy.py` |
 | Unbounded budget/timeout; `start_job` shared with `/execute` | `app/main.py` |
@@ -273,8 +273,12 @@ still sees.
 ### Still open
 
 - **The GitHub Actions build stage is unobserved** unless `FIXER_GITHUB_TOKEN`
-  is set. Woodpecker's apply is the decisive stage for infra, so verdicts rest
-  on it; the log says so on every tick rather than leaving it implicit.
+  is set. The apply is the decisive stage for infra, so verdicts rest on it;
+  the log says so on every tick rather than leaving it implicit. Since infra
+  ADR-0064 the apply is read from ConfigMap `woodpecker/infra-last-applied`, not
+  from a push pipeline: a commit is applied when that marker's commit contains
+  it and none of its stacks is pending, and the fixer starts one Run now for a
+  commit it sees unapplied.
 - **A webhook delivery during a pod roll is lost.** Observed during this build:
   Forgejo delivered while Keel was rolling the deployment, so the issue sat
   until the next tick drained it. That is the drain working as designed, at up

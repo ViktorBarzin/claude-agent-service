@@ -15,127 +15,103 @@ from app.fixer.runstate import RunRecord, latest_record, render_comment
 
 
 # --------------------------------------------------------------------------- #
-# Woodpecker — the decisive stage for infra.
+# The apply marker — the decisive stage for infra (infra ADR-0064).
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("status,expected", [
-    ("success", StageResult.SUCCESS),
-    ("skipped", StageResult.SUCCESS),
-    ("failure", StageResult.FAILURE),
-    ("error", StageResult.FAILURE),
-    ("killed", StageResult.FAILURE),
-    ("declined", StageResult.FAILURE),
-    ("running", StageResult.PENDING),
-    ("pending", StageResult.PENDING),
-    ("blocked", StageResult.PENDING),
-])
-def test_pipeline_status_maps_to_a_stage_result(status, expected, monkeypatch):
-    monkeypatch.setattr(ci, "_get_json",
-                        lambda url, headers: [{"commit": "abc1234def", "status": status}])
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    assert client.deploy_conclusion("infra", "abc1234def") is expected
+APPLIED = "a" * 40
+COMMIT = "c" * 40
 
 
-def test_an_unknown_pipeline_status_is_pending_never_success(monkeypatch):
-    """An unrecognised status must not be able to close an issue."""
-    monkeypatch.setattr(ci, "_get_json",
-                        lambda url, headers: [{"commit": "abc1234", "status": "brand-new"}])
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    assert client.deploy_conclusion("infra", "abc1234") is StageResult.PENDING
-
-
-def test_no_pipeline_for_the_commit_reads_as_none(monkeypatch):
-    monkeypatch.setattr(ci, "_get_json",
-                        lambda url, headers: [{"commit": "999999", "status": "success"}])
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    assert client.deploy_conclusion("infra", "abc1234") is StageResult.NONE
-
-
-def test_an_unreachable_woodpecker_reads_as_none(monkeypatch):
-    monkeypatch.setattr(ci, "_get_json", lambda url, headers: None)
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    assert client.deploy_conclusion("infra", "abc1234") is StageResult.NONE
-
-
-def _paged_woodpecker(pages: dict[int, list[dict]], asked: list[int]):
-    """A fake ``_get_json`` serving Woodpecker's newest-first, 50-per-page list.
-
-    The server caps ``perPage`` at 50 whatever the client asks for, so "the
-    pipeline is on page 4" is an ordinary state for a commit a few days old.
-    """
-    import urllib.parse
-
+def _forgejo(compare: dict[tuple[str, str], dict | None],
+             commits: dict[str, dict | None] | None = None, asked: list[str] | None = None):
+    """A fake ``_get_json`` serving Forgejo's compare and commit endpoints."""
     def get(url, headers):
-        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-        page = int(query.get("page", ["1"])[0])
-        asked.append(page)
-        return pages.get(page, [])
+        if asked is not None:
+            asked.append(url)
+        if "/compare/" in url:
+            base, head = url.rsplit("/compare/", 1)[1].split("...")
+            return compare.get((base, head))
+        if "/git/commits/" in url:
+            sha = url.rsplit("/git/commits/", 1)[1].split("?")[0]
+            return (commits or {}).get(sha)
+        raise AssertionError(f"unexpected GET {url}")
     return get
 
 
-def _filler(n: int, start: int) -> list[dict]:
-    return [{"commit": f"{start + i:040x}", "status": "success"} for i in range(n)]
+def _marker_stage(monkeypatch, tmp_path, marker, posts: list | None = None):
+    monkeypatch.setattr(ci, "RUN_NOW_STATE", str(tmp_path / ".run-now"))
+    monkeypatch.delenv("FIXER_CI_FORCE_RED_ONCE", raising=False)
+
+    def post(url, headers, body):
+        if posts is not None:
+            posts.append((url, body))
+        return {"number": 77}
+    monkeypatch.setattr(ci, "_post_json", post)
+    return ci.InfraApplyMarker("http://wp", "tok", "1", "http://fj/api/v1", "ftok",
+                               read_marker=lambda: marker)
 
 
-def test_a_commit_whose_pipeline_is_past_the_first_page_is_still_found(monkeypatch):
-    """infra#95, 2026-09-23: the run pushed f69e3dcc on 09-13, its pipeline went
-    green a minute later, and the tick first looked five days after that. By
-    then the pipeline sat on page 4, only page 1 was read, and "too old to see"
-    came back as "no pipeline yet" — a WAIT that could never end, holding the
-    per-repo lock over every queued issue for ten days."""
-    asked: list[int] = []
-    pages = {1: _filler(50, 0), 2: _filler(50, 100), 3: _filler(50, 200),
-             4: _filler(10, 300) + [{"commit": "f69e3dcc" + "0" * 32,
-                                     "status": "success"}]}
-    monkeypatch.setattr(ci, "_get_json", _paged_woodpecker(pages, asked))
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    assert client.deploy_conclusion("infra", "f69e3dcc" + "0" * 32) is StageResult.SUCCESS
-    assert asked == [1, 2, 3, 4]
+def test_a_commit_in_the_last_good_apply_is_success(monkeypatch, tmp_path):
+    monkeypatch.setattr(ci, "_get_json", _forgejo({(APPLIED, COMMIT): {"total_commits": 0}}))
+    stage = _marker_stage(monkeypatch, tmp_path, {"sha": APPLIED, "pending": ""})
+    assert stage.deploy_conclusion("infra", COMMIT) is StageResult.SUCCESS
 
 
-def test_the_search_stops_at_the_end_of_the_history(monkeypatch):
-    """A short page is the oldest pipeline there is: nothing past it to read."""
-    asked: list[int] = []
-    pages = {1: _filler(50, 0), 2: _filler(7, 100)}
-    monkeypatch.setattr(ci, "_get_json", _paged_woodpecker(pages, asked))
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    assert client.deploy_conclusion("infra", "abc1234") is StageResult.NONE
-    assert asked == [1, 2]
+def test_a_commit_not_yet_applied_is_pending_and_starts_one_run_now(monkeypatch, tmp_path):
+    """Infra applies hourly; the fixer asks for a Run now once per commit, not
+    once per tick, so a slow apply does not queue a pipeline every tick."""
+    monkeypatch.setattr(ci, "_get_json", _forgejo({(APPLIED, COMMIT): {"total_commits": 2}}))
+    posts: list = []
+    stage = _marker_stage(monkeypatch, tmp_path, {"sha": APPLIED, "pending": ""}, posts)
+    assert stage.deploy_conclusion("infra", COMMIT) is StageResult.PENDING
+    assert stage.deploy_conclusion("infra", COMMIT) is StageResult.PENDING
+    assert posts == [("http://wp/api/repos/1/pipelines",
+                      {"branch": "master", "variables": {"PIPELINE": "ci-run"}})]
 
 
-def test_the_search_is_bounded_and_says_when_it_gives_up(monkeypatch, caplog):
-    """A commit that never got a pipeline must not cost the whole history on
-    every tick. Giving up is logged, because the result is the same NONE a
-    just-pushed commit returns, and the two must be told apart in the logs."""
-    asked: list[int] = []
-    pages = {p: _filler(50, p * 100) for p in range(1, 1000)}
-    monkeypatch.setattr(ci, "_get_json", _paged_woodpecker(pages, asked))
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    with caplog.at_level(logging.INFO, logger="app.fixer.ci"):
-        assert client.deploy_conclusion("infra", "abc1234") is StageResult.NONE
-    assert asked == list(range(1, ci.MAX_PIPELINE_PAGES + 1))
-    assert "abc1234" in caplog.text
-    assert str(ci.MAX_PIPELINE_PAGES * ci.PIPELINES_PER_PAGE) in caplog.text
+def test_a_stack_of_the_commit_left_pending_is_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(ci, "_get_json", _forgejo(
+        {(APPLIED, COMMIT): {"total_commits": 0}},
+        {COMMIT: {"parents": [{"sha": "p"}],
+                  "files": [{"filename": "stacks/tv/main.tf"}, {"filename": "docs/x.md"}]}}))
+    stage = _marker_stage(monkeypatch, tmp_path, {"sha": APPLIED, "pending": "dbaas tv"})
+    assert stage.deploy_conclusion("infra", COMMIT) is StageResult.FAILURE
 
 
-def test_the_newest_pipeline_for_a_commit_wins(monkeypatch):
-    """A manual re-run on the same commit supersedes the push pipeline under it,
-    which is how a killed apply gets finished by hand."""
-    asked: list[int] = []
-    pages = {1: [{"commit": "abc1234def", "status": "success"},
-                 {"commit": "abc1234def", "status": "killed"}]}
-    monkeypatch.setattr(ci, "_get_json", _paged_woodpecker(pages, asked))
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    assert client.deploy_conclusion("infra", "abc1234def") is StageResult.SUCCESS
-    assert asked == [1]
+def test_another_stack_pending_does_not_fail_the_commit(monkeypatch, tmp_path):
+    monkeypatch.setattr(ci, "_get_json", _forgejo(
+        {(APPLIED, COMMIT): {"total_commits": 0}},
+        {COMMIT: {"parents": [{"sha": "p"}], "files": [{"filename": "stacks/tv/main.tf"}]}}))
+    stage = _marker_stage(monkeypatch, tmp_path, {"sha": APPLIED, "pending": "dbaas"})
+    assert stage.deploy_conclusion("infra", COMMIT) is StageResult.SUCCESS
 
 
-def test_an_unreachable_page_mid_search_reads_as_none(monkeypatch):
+def test_a_merge_answers_for_both_sides(monkeypatch, tmp_path):
+    monkeypatch.setattr(ci, "_get_json", _forgejo(
+        {(APPLIED, COMMIT): {"total_commits": 0},
+         ("p1", "p2"): {"files": [{"filename": "stacks/dbaas/main.tf"}]},
+         ("p2", "p1"): {"files": [{"filename": "stacks/tv/main.tf"}]}},
+        {COMMIT: {"parents": [{"sha": "p1"}, {"sha": "p2"}], "files": []}}))
+    stage = _marker_stage(monkeypatch, tmp_path, {"sha": APPLIED, "pending": "tv"})
+    assert stage.deploy_conclusion("infra", COMMIT) is StageResult.FAILURE
+
+
+@pytest.mark.parametrize("marker,compare", [
+    (None, {"total_commits": 0}),
+    ({"sha": ""}, {"total_commits": 0}),
+    ({"sha": APPLIED, "pending": ""}, None),
+    ({"sha": APPLIED, "pending": ""}, {"message": "not found"}),
+])
+def test_a_source_that_cannot_be_read_is_none(marker, compare, monkeypatch, tmp_path):
     """We failed to ask, which says nothing about the commit: wait, never guess."""
-    def get(url, headers):
-        return _filler(50, 0) if "page=1&" in url else None
-    monkeypatch.setattr(ci, "_get_json", get)
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    assert client.deploy_conclusion("infra", "abc1234") is StageResult.NONE
+    monkeypatch.setattr(ci, "_get_json", _forgejo({(APPLIED, COMMIT): compare}))
+    stage = _marker_stage(monkeypatch, tmp_path, marker)
+    assert stage.deploy_conclusion("infra", COMMIT) is StageResult.NONE
+
+
+def test_unreadable_files_of_a_contained_commit_are_none(monkeypatch, tmp_path):
+    monkeypatch.setattr(ci, "_get_json", _forgejo({(APPLIED, COMMIT): {"total_commits": 0}}, {}))
+    stage = _marker_stage(monkeypatch, tmp_path, {"sha": APPLIED, "pending": "tv"})
+    assert stage.deploy_conclusion("infra", COMMIT) is StageResult.NONE
 
 
 # --------------------------------------------------------------------------- #
@@ -160,10 +136,12 @@ def test_the_watcher_falls_back_to_the_unobserved_stage():
 
 
 def test_a_green_deploy_is_terminal_without_a_rollout_client(monkeypatch):
-    monkeypatch.setattr(ci, "_get_json",
-                        lambda url, headers: [{"commit": "abc1234", "status": "success"}])
+    monkeypatch.setattr(ci, "_get_json", _forgejo({(APPLIED, COMMIT): {"total_commits": 0}}))
+    monkeypatch.setattr(ci, "read_apply_marker", lambda: {"sha": APPLIED, "pending": ""})
+    monkeypatch.delenv("FIXER_CI_FORCE_RED_ONCE", raising=False)
     watcher = ci.build_ci_watcher({})
-    assert watcher.status("infra", "abc1234") is CIStatus.GREEN
+    assert isinstance(watcher._woodpecker, ci.InfraApplyMarker)
+    assert watcher.status("infra", COMMIT) is CIStatus.GREEN
 
 
 # --------------------------------------------------------------------------- #
@@ -535,17 +513,18 @@ def test_force_red_is_per_commit(monkeypatch, tmp_path):
     assert ci._force_red_once("aaa1111") is False
 
 
-def test_an_armed_verdict_reports_failure_without_asking_woodpecker(monkeypatch, tmp_path):
+def test_an_armed_verdict_reports_failure_without_asking_anything(monkeypatch, tmp_path):
     monkeypatch.setenv("FIXER_CI_FORCE_RED_ONCE", "1")
     monkeypatch.setattr(ci, "FORCE_RED_STATE", str(tmp_path / ".forced"))
     called = []
     monkeypatch.setattr(ci, "_get_json", lambda u, h: called.append(u))
-    client = ci.WoodpeckerPipelines("http://wp", "tok", "1")
-    assert client.deploy_conclusion("infra", "abc1234") is StageResult.FAILURE
+    client = ci.InfraApplyMarker("http://wp", "tok", "1", "http://fj/api/v1", "ftok",
+                                 read_marker=lambda: called.append("marker"))
+    assert client.deploy_conclusion("infra", COMMIT) is StageResult.FAILURE
     assert called == []          # no request made
-    monkeypatch.setattr(ci, "_get_json",
-                        lambda u, h: [{"commit": "abc1234", "status": "success"}])
-    assert client.deploy_conclusion("infra", "abc1234") is StageResult.SUCCESS
+    monkeypatch.setattr(ci, "_get_json", _forgejo({(APPLIED, COMMIT): {"total_commits": 0}}))
+    client._read_marker = lambda: {"sha": APPLIED, "pending": ""}
+    assert client.deploy_conclusion("infra", COMMIT) is StageResult.SUCCESS
 
 
 # --------------------------------------------------------------------------- #
@@ -747,20 +726,25 @@ def _issue_95(declared_at: float, started_at: float) -> StubForgejo:
     return f
 
 
-def _woodpecker_pages(monkeypatch, pages: dict[int, list[dict]]) -> None:
+def _apply_marker(monkeypatch, tmp_path, contains: bool) -> None:
+    """The marker either contains infra#95's commit or does not yet."""
     monkeypatch.delenv(ci.ENV_FORCE_RED_ONCE, raising=False)
-    monkeypatch.setattr(ci, "_get_json", _paged_woodpecker(pages, []))
+    monkeypatch.setattr(ci, "RUN_NOW_STATE", str(tmp_path / ".run-now"))
+    monkeypatch.setattr(ci, "_post_json", lambda url, headers, body: {"number": 1})
+    monkeypatch.setattr(ci, "read_apply_marker", lambda: {"sha": APPLIED, "pending": ""})
+    monkeypatch.setattr(ci, "_get_json", _forgejo(
+        {(APPLIED, _SHA_95): {"total_commits": 0 if contains else 3}}))
+
     monkeypatch.setattr(tick, "_ci_watcher", lambda: ci.build_ci_watcher({}))
 
 
-def test_infra_95_closes_on_its_green_pipeline_four_pages_back(monkeypatch):
+def test_infra_95_closes_once_its_commit_is_applied(monkeypatch, tmp_path):
+    """infra#95, 2026-09-23: the tick first looked five days after the apply.
+    However late it looks, an applied commit closes the issue."""
     import time
     ten_days_ago = time.time() - 10 * 86400
     f = _issue_95(declared_at=ten_days_ago + 870, started_at=ten_days_ago)
-    _woodpecker_pages(monkeypatch, {
-        1: _filler(50, 0), 2: _filler(50, 100), 3: _filler(50, 200),
-        4: [{"commit": _SHA_95, "status": "success"}] + _filler(49, 300),
-    })
+    _apply_marker(monkeypatch, tmp_path, contains=True)
     notifier = StubNotifier()
     lines = tick.watch(f, StubTracker(f), StubDispatcher({"68a281700261": "vanished"}),
                        notifier, loop_config(), make_cfg())
@@ -769,12 +753,12 @@ def test_infra_95_closes_on_its_green_pipeline_four_pages_back(monkeypatch):
     assert notifier.sent == ["done"]
 
 
-def test_a_pushed_run_whose_pipeline_never_appears_is_handed_over(monkeypatch):
+def test_a_pushed_run_whose_commit_never_applies_is_handed_over(monkeypatch, tmp_path):
     """The lock goes, a human is paged, and the issue says why in words."""
     import time
     ten_days_ago = time.time() - 10 * 86400
     f = _issue_95(declared_at=ten_days_ago + 870, started_at=ten_days_ago)
-    _woodpecker_pages(monkeypatch, {1: _filler(12, 0)})
+    _apply_marker(monkeypatch, tmp_path, contains=False)
     notifier = StubNotifier()
     lines = tick.watch(f, StubTracker(f), StubDispatcher({"68a281700261": "vanished"}),
                        notifier, loop_config(), make_cfg())
@@ -787,13 +771,13 @@ def test_a_pushed_run_whose_pipeline_never_appears_is_handed_over(monkeypatch):
     assert explained, "the hand-over must name the commit on the issue"
 
 
-def test_the_verdict_clock_starts_when_the_commit_was_declared(monkeypatch):
+def test_the_verdict_clock_starts_when_the_commit_was_declared(monkeypatch, tmp_path):
     """A ten-day-old run that declared its commit five minutes ago is waiting
-    on a pipeline that may be about to start, not on one that never will."""
+    on an apply that may be about to happen, not on one that never will."""
     import time
     now = time.time()
     f = _issue_95(declared_at=now - 300, started_at=now - 10 * 86400)
-    _woodpecker_pages(monkeypatch, {1: _filler(12, 0)})
+    _apply_marker(monkeypatch, tmp_path, contains=False)
     lines = tick.watch(f, StubTracker(f), StubDispatcher({"68a281700261": "vanished"}),
                        StubNotifier(), loop_config(), make_cfg())
     assert lines == ["infra#95: wait"]
