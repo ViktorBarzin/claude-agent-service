@@ -175,7 +175,7 @@ def test_fetch_graph_reads_the_url_from_service_graph_url(
 def test_fetch_graph_defaults_to_the_in_cluster_aggregator(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SERVICE_GRAPH_URL", raising=False)
     assert neighbours.graph_url() == (
-        "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc:8080/v1/graph")
+        "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc.cluster.local:8080/v1/graph")
 
 
 def test_prompt_neighbours_caps_each_list_at_15_with_one_line_per_neighbour() -> None:

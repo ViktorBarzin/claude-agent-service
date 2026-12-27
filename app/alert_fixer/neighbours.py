@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 ENV_GRAPH_URL = "SERVICE_GRAPH_URL"
-DEFAULT_GRAPH_URL = "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc:8080/v1/graph"
+DEFAULT_GRAPH_URL = "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc.cluster.local:8080/v1/graph"
 FETCH_TIMEOUT_SECONDS = 3
 HEADING = "Service dependency graph"
 #: The most neighbours listed per direction, as in the hook's note (hook.note).
