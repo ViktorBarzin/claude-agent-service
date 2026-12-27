@@ -176,3 +176,23 @@ def test_fetch_graph_defaults_to_the_in_cluster_aggregator(monkeypatch: pytest.M
     monkeypatch.delenv("SERVICE_GRAPH_URL", raising=False)
     assert neighbours.graph_url() == (
         "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc:8080/v1/graph")
+
+
+def test_prompt_neighbours_caps_each_list_at_15_with_one_line_per_neighbour() -> None:
+    """prompt.neighbours with hook.note's cap: a hub such as monitoring lists at most
+    15 neighbours per direction, one compact line each, and counts the rest."""
+    edges = [{"src": f"app{i:02}", "dst": "monitoring", "kinds": ["observed"], "via": []}
+             for i in range(40)]
+    edges += [{"src": "monitoring", "dst": f"dep{i:02}", "kinds": ["live"], "via": ["svc"]}
+              for i in range(3)]
+    prompt = prompt_for(served({"generated_at": "2026-12-27T12:16:00Z", "edges": edges}),
+                        record("PromDown", "monitoring"))
+    monitoring = section_json(prompt)["monitoring"]
+    assert isinstance(monitoring, dict)
+    assert [d["service"] for d in monitoring["dependents"]] == [f"app{i:02}" for i in range(15)]
+    assert monitoring["dependents_more"] == 25
+    assert len(monitoring["depends_on"]) == 3 and "depends_on_more" not in monitoring
+    start = prompt.index("```json\n", prompt.index(HEADING))
+    fence = prompt[start:prompt.index("\n```", start + 1)]
+    assert fence.count("\n") <= 15 + 3 + 10
+    assert '{"service": "app00", "kinds": ["observed"], "via": []}' in fence
