@@ -7,7 +7,10 @@ reads the rule text from the repo itself.
 import datetime
 import json
 import re
+import time
+from collections.abc import Callable
 
+from app.alert_fixer import neighbours
 from app.alert_fixer.sources import sanitize_labels
 from app.alert_fixer.state import AlertRecord, HistoryEntry, PendingEscalation, Run, State
 
@@ -73,13 +76,21 @@ alertname above:
 An alertname without a verdict counts as deferred."""
 
 
-def build_prompt(state: State, run: Run) -> str:
-    """The run's prompt: the alerts as a data block, their recent records, and
-    the output contract."""
+def build_prompt(state: State, run: Run,
+                 fetch_graph: Callable[[], object] = neighbours.fetch_graph,
+                 now: float | None = None) -> str:
+    """The run's prompt: the alerts as a data block, their recent records, the
+    service graph around their namespaces when it has them, and the output
+    contract."""
     records = [state.records[name] for name in run.alertnames if name in state.records]
     alerts = json.dumps([_alert_json(r) for r in records], indent=1, sort_keys=True)
     history = json.dumps({r.alertname: _history_json(r.history[-PROMPT_HISTORY:])
                           for r in records}, indent=1, sort_keys=True)
+    # Raw label values, used only as lookup keys: the section echoes graph keys.
+    namespaces = {labels["namespace"] for r in records for labels in r.instances
+                  if labels.get("namespace")}
+    graph = neighbours.section(namespaces, fetch_graph, time.time() if now is None else now)
+    graph_blocks = [graph.intro + "\n" + fenced(graph.data, "json")] if graph else []
     return "\n\n".join([
         f"Alert fixer run {run.run_id}. Find and fix the root cause of each alert "
         "below, following your agent definition.",
@@ -90,6 +101,7 @@ def build_prompt(state: State, run: Run) -> str:
         "Firing alerts:\n" + fenced(alerts, "json"),
         f"The last {PROMPT_HISTORY} records for each alertname, oldest first:\n"
         + fenced(history, "json"),
+        *graph_blocks,
         OUTPUT_CONTRACT,
     ])
 
