@@ -192,6 +192,17 @@ def test_a_change_while_no_watch_was_open_is_seen_on_reconnect():
     assert pokes == ["apply marker: ccc"]
 
 
+def test_a_marker_key_the_verdict_does_not_read_pokes_nothing():
+    """Observed live: one apply rewrote the ConfigMap five times, mostly its
+    job.* keys, and every write poked the loop."""
+    def event(kind, sha, job):
+        return json.dumps({"type": kind, "object": {"data": {
+            "sha": sha, "pending": "", "job.postmortem-todos": job}}}).encode()
+    pokes = _watch([[event("ADDED", "aaa", "1"), event("MODIFIED", "aaa", "2"),
+                     event("MODIFIED", "bbb", "2")]])
+    assert pokes == ["apply marker: bbb"]
+
+
 def test_a_stack_left_pending_is_a_change_too():
     pokes = _watch([[_event("ADDED", "aaa"), _event("MODIFIED", "aaa", pending="wifi")]])
     assert pokes == ["apply marker: aaa"]

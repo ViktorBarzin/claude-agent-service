@@ -179,10 +179,12 @@ def watch_apply_marker(poke: Callable[[str], None], stop: threading.Event, *,
                        reconnect: float = RECONNECT_SECONDS) -> None:
     """Poke on every change of the apply marker's data until ``stop`` is set.
 
-    The first state seen is the baseline: the loop's own first tick covers
-    whatever was there before this process started.
+    Only ``sha`` and ``pending`` count, the two keys a CI verdict reads
+    (:class:`app.fixer.ci.InfraApplyMarker`); other jobs keep their own keys in
+    the same ConfigMap. The first state seen is the baseline: the loop's own
+    first tick covers whatever was there before this process started.
     """
-    last: dict | None = None
+    last: tuple[str, str] | None = None
     while not stop.is_set():
         try:
             for line in open_watch():
@@ -192,9 +194,10 @@ def watch_apply_marker(poke: Callable[[str], None], stop: threading.Event, *,
                 if event.get("type") not in ("ADDED", "MODIFIED"):
                     continue
                 data = (event.get("object") or {}).get("data") or {}
-                if last is not None and data != last:
-                    poke(f"apply marker: {data.get('sha', '')[:12]}")
-                last = data
+                verdict = (str(data.get("sha", "")), str(data.get("pending", "")))
+                if last is not None and verdict != last:
+                    poke(f"apply marker: {verdict[0][:12]}")
+                last = verdict
         except Exception as exc:  # noqa: BLE001 - any failure: wait, then watch again
             log.warning("fixer loop: apply marker watch failed (%s); again in %.0fs",
                         exc, reconnect)
