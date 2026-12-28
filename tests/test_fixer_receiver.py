@@ -119,6 +119,16 @@ def test_a_signed_broken_label_dispatches_a_run(client, env, stub, submitted):
     assert len(submitted) == 1
 
 
+def test_a_dispatch_tells_the_fixer_loop_a_run_is_in_flight(client, env, stub, submitted, monkeypatch):
+    """The loop then sweeps every 10 minutes, which is how a run on the
+    restricted runner, whose end this pod does not see, is followed."""
+    from app.fixer import loop as fixer_loop
+    poked = []
+    monkeypatch.setattr(fixer_loop, "poke", poked.append)
+    post(client, payload())
+    assert poked == ["infra#42 dispatched"]
+
+
 def test_the_run_is_labelled_with_its_issue(client, env, stub, submitted):
     """The log file is named for the issue, so a transcript is findable by what
     it was about rather than only by an opaque job id."""

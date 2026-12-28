@@ -101,7 +101,7 @@ flowchart TD
   D --> R["fixer run<br/>label agent-in-progress"]
   R --> V["verify the symptom is real<br/>classify sev · diagnose"]
   V --> F["repair: kubectl · edit infra code<br/>tg plan → tg apply · push origin master"]
-  F --> P["poller CronJob<br/>run_state_machine.next_action"]
+  F --> P["fixer tick in the service<br/>on run end, apply marker change, sweep<br/>run_state_machine.next_action"]
 
   P -->|"CI green + symptom gone"| C["comment evidence · close<br/>ntfy: done"]
   P -->|"CI red"| FF["FIX_FORWARD → dispatch again"]
@@ -217,11 +217,12 @@ What went in:
 | Run state as a hidden footer on the run's own comment | `app/fixer/runstate.py` |
 | One-shot `/execute` behind the loop's T3-shaped ports | `app/fixer/execute_client.py` |
 | CI verdict (infra's apply marker decisive, GHA stage optional) | `app/fixer/ci.py` |
-| The tick: drain the queue, drive in-flight runs | `app/fixer/tick.py` |
+| The tick: drive in-flight runs, then drain the queue | `app/fixer/tick.py` |
+| When a tick runs: a fixer run's end, an apply marker change, a dispatch, a sweep (10 min with a run in flight, 60 min idle) | `app/fixer/loop.py` |
 | Doorbell over ntfy, write-only to one topic | `app/fixer/ntfy.py` |
 | Unbounded budget/timeout; `start_job` shared with `/execute` | `app/main.py` |
 | Responder rewritten for Forgejo, platform stacks in scope | `infra/.claude/agents/issue-responder.md` |
-| Bot identity, both secrets, env, `fixer-tick` CronJob | `infra/stacks/claude-agent-service/main.tf` |
+| Bot identity, both secrets, env, `FIXER_LOOP_ENABLED` (the `fixer-tick` CronJob until 2026-12-28) | `infra/stacks/claude-agent-service/main.tf` |
 | `file-issue` on Forgejo with each caller's own PAT | vendored + both users' skill dirs |
 | The fixer section in emo's `CLAUDE.md` | `/home/emo/.claude/CLAUDE.md` |
 

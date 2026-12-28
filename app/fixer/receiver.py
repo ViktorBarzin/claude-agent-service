@@ -15,8 +15,9 @@ an unconfigured service (503).
 The per-repo lock lives here rather than in the gates because it is a live read:
 an issue already carrying ``agent-in-progress`` means a run holds the repo, and
 at most one run may hold it (design doc, decision 14). A delivery that arrives
-while the lock is held is dropped, not queued in memory — the next poller tick
-finds the issue still labelled ``broken`` and starts it when the lock frees.
+while the lock is held is dropped, not queued in memory — the tick that runs
+when the holding run ends (app/fixer/loop.py) finds the issue still labelled
+``broken`` and starts it.
 
 What counts as a trigger, who may pull it, which agent runs, where and with
 which prompt are per repo and label (:mod:`app.fixer.profiles`). An error
@@ -39,6 +40,7 @@ from fastapi import APIRouter, Request, Response
 
 from app.fixer import config as fixer_config
 from app.fixer import gates, profiles, signature
+from app.fixer import loop as fixer_loop
 from app.fixer.forgejo import ForgejoClient
 from app.fixer.runstate import RunRecord, render_comment
 
@@ -206,6 +208,9 @@ async def forgejo_hook(request: Request, response: Response) -> dict:
                    f"including anything I cannot fix.\n\n"
                    f"_Fixer run `{job_id}`._")
     client.comment(delivery.repo, delivery.number, render_comment(visible, record))
+    # The loop's sweep follows in-flight runs more often; a run on the
+    # restricted runner ends where no event reaches this pod.
+    fixer_loop.poke(f"{label} dispatched")
     reason = "continued" if continuing else "dispatched"
     log.info("forgejo hook: %s %s#%s as job %s",
              reason, delivery.repo, delivery.number, job_id)

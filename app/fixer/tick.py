@@ -13,12 +13,15 @@ common case. This module covers the two things a webhook cannot:
     for the run's end: the lock is released, and an issue left open without a
     person on it is handed to one.
 
-Run as a CronJob against the service's own HTTP API. It holds no state of its
-own: everything it needs is in the tracker (the ``agent-in-progress`` label) and
-in the issue (the footer), which is what lets a tick run in a fresh pod and pick
-up exactly where the last one left off.
+The service runs ticks itself (:mod:`app.fixer.loop`): when a fixer run ends,
+when infra's apply marker changes, and on a slow sweep. ``python3 -m
+app.fixer.tick`` runs one by hand. A tick talks to the service's own HTTP API
+and holds no state of its own: everything it needs is in the tracker (the
+``agent-in-progress`` label) and in the issue (the footer), so a tick picks up
+exactly where the last one left off, across restarts too.
 """
 import argparse
+import dataclasses
 import datetime
 import logging
 import os
@@ -605,6 +608,65 @@ def _ci_watcher():
     return build_ci_watcher()
 
 
+@dataclasses.dataclass(frozen=True)
+class TickReport:
+    """What one tick did, for the loop that runs it."""
+
+    #: False only when neither phase worked (or the tick could not start).
+    ok: bool
+    #: A run is in flight after the tick: one was watched or one was started.
+    in_flight: bool
+    started: int = 0
+    lines: tuple[str, ...] = ()
+
+
+def tick_once(service_url: str, token: str) -> TickReport:
+    """One tick: drive every in-flight run, then start what the queue allows.
+
+    Watch goes first, so a lock it releases (a closed run, a hand-over) frees
+    the repo for the drain in the same tick. The two phases are independent
+    and the next tick retries each, so one failing must not skip the other.
+    That matters most during a deployment roll: /execute is briefly
+    unreachable, and a tick that died on the drain would also skip driving
+    every in-flight run.
+    """
+    cfg = fixer_config.from_env()
+    loop_cfg = fixer_config.loop_config()
+    if loop_cfg.kill_switch:
+        log.info("kill switch set — tick does nothing")
+        return TickReport(ok=True, in_flight=False)
+    if not cfg.token:
+        log.error("no FIXER_FORGEJO_TOKEN — cannot reach the tracker")
+        return TickReport(ok=False, in_flight=False)
+
+    forgejo, tracker, dispatcher, notifier = build(cfg, service_url, token)
+    started, lines = 0, []
+    drain_error = watch_error = None
+    try:
+        lines = watch(forgejo, tracker, dispatcher, notifier, loop_cfg, cfg)
+    except Exception as exc:  # noqa: BLE001 - a tick reports and moves on
+        watch_error = exc
+        log.warning("tick: watch failed (%s) — the next tick retries", exc)
+    try:
+        started = drain(tracker, dispatcher, forgejo, loop_cfg, cfg)
+    except Exception as exc:  # noqa: BLE001
+        drain_error = exc
+        log.warning("tick: drain failed (%s) — the next tick retries", exc)
+
+    log.info("tick: %d dispatched, %d in flight%s", started, len(lines),
+             (" — " + "; ".join(lines)) if lines else "")
+
+    # Not ok only when NOTHING worked: a half-successful tick is a normal
+    # transient (a rolling pod), and reporting it as a failure buries the real
+    # failures in noise.
+    if drain_error is not None and watch_error is not None:
+        log.error("tick: both phases failed — drain=%s watch=%s", drain_error, watch_error)
+        return TickReport(ok=False, in_flight=True)
+    # A failed watch says nothing about what is in flight, so assume something is.
+    return TickReport(ok=True, in_flight=bool(lines) or started > 0 or watch_error is not None,
+                      started=started, lines=tuple(lines))
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(description="One fixer tick.")
@@ -614,52 +676,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true",
                         help="report what a tick would do, change nothing")
     args = parser.parse_args(argv)
-
-    cfg = fixer_config.from_env()
-    loop_cfg = fixer_config.loop_config()
-    if loop_cfg.kill_switch:
-        log.info("kill switch set — tick does nothing")
-        return 0
-    if not cfg.token:
-        log.error("no FIXER_FORGEJO_TOKEN — cannot reach the tracker")
-        return 1
-
     token = os.environ.get("API_BEARER_TOKEN", "")
-    forgejo, tracker, dispatcher, notifier = build(cfg, args.service_url, token)
 
     if args.dry_run:
-        ready = tracker.list_ready(loop_cfg.allowlist)
+        cfg = fixer_config.from_env()
+        if not cfg.token:
+            log.error("no FIXER_FORGEJO_TOKEN — cannot reach the tracker")
+            return 1
+        _, tracker, _, _ = build(cfg, args.service_url, token)
+        ready = tracker.list_ready(fixer_config.loop_config().allowlist)
         log.info("dry run: %d ready, %s", len(ready),
                  [f"{i.repo}#{i.number}" for i in ready])
         return 0
 
-    # The two phases are independent and each is retried by the next tick, so one
-    # failing must not skip the other. This matters most during a deployment
-    # roll: /execute is briefly unreachable, and a tick that died on the drain
-    # would also skip driving every in-flight run.
-    started, lines = 0, []
-    drain_error = watch_error = None
-    try:
-        started = drain(tracker, dispatcher, forgejo, loop_cfg, cfg)
-    except Exception as exc:  # noqa: BLE001 - a tick reports and moves on
-        drain_error = exc
-        log.warning("tick: drain failed (%s) — the next tick retries", exc)
-    try:
-        lines = watch(forgejo, tracker, dispatcher, notifier, loop_cfg, cfg)
-    except Exception as exc:  # noqa: BLE001
-        watch_error = exc
-        log.warning("tick: watch failed (%s) — the next tick retries", exc)
-
-    log.info("tick: %d dispatched, %d in flight%s", started, len(lines),
-             (" — " + "; ".join(lines)) if lines else "")
-
-    # Non-zero only when NOTHING worked: a half-successful tick is a normal
-    # transient (a rolling pod), and marking the job Failed for it buries the
-    # real failures in noise.
-    if drain_error is not None and watch_error is not None:
-        log.error("tick: both phases failed — drain=%s watch=%s", drain_error, watch_error)
-        return 1
-    return 0
+    return 0 if tick_once(args.service_url, token).ok else 1
 
 
 if __name__ == "__main__":

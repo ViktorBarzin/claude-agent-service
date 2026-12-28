@@ -31,7 +31,9 @@ from app.disk_breaker import from_env as disk_breaker_from_env
 from app.disk_breaker import run_forever as disk_breaker_loop
 from app import model_aliases
 from app.fixer import config as fixer_config
+from app.fixer import loop as fixer_loop
 from app.fixer import receiver as fixer_receiver
+from app.fixer import tick as fixer_tick
 from app.fixer.runlog import RunLog
 
 # uvicorn configures only its own loggers; without this the root logger stays
@@ -43,17 +45,21 @@ log = logging.getLogger(__name__)
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Starts the disk breaker's refresh, the model-alias check and, where
-    ALERT_FIXER_ENABLED=1, the alert fixer's loop, and stops them with the app."""
+    ALERT_FIXER_ENABLED=1 or FIXER_LOOP_ENABLED=1, the alert fixer's loop or
+    the issue fixer's ticks, and stops them with the app."""
     breaker_task = (asyncio.create_task(disk_breaker_loop(disk_breaker))
                     if disk_breaker.enabled else None)
     # Before the first request, so no agent starts on a model the pool lacks.
     await model_aliases.refresh_now()
     aliases_task = asyncio.create_task(model_aliases.run_forever())
     task = start_alert_fixer()
+    fixer_task, fixer_stop = start_fixer_loop()
     try:
         yield
     finally:
-        for t in (task, breaker_task, aliases_task):
+        if fixer_stop is not None:
+            fixer_stop.set()
+        for t in (task, breaker_task, aliases_task, fixer_task):
             if t is not None:
                 t.cancel()
 
@@ -491,6 +497,9 @@ async def _run_execute_job(job_id: str, request: ExecuteRequest):
              "pushed", "cost_usd")
         }}
         print("fixer-run " + json.dumps(log_line, default=str), flush=True)
+        if str((request.metadata or {}).get("source")) in fixer_loop.RUN_SOURCES:
+            # Its repo's lock can go now, and a queued issue can start.
+            fixer_loop.poke(f"run {job_id} ended")
         try:
             await cleanup_workspace(workspace)
         except Exception:
@@ -732,12 +741,26 @@ def start_alert_fixer() -> asyncio.Task[None] | None:
     return asyncio.create_task(alert_fixer_loop.run_forever(cfg, ports, store))
 
 
+def start_fixer_loop():
+    """The issue fixer's ticks (app/fixer/loop.py), only where
+    FIXER_LOOP_ENABLED=1. Returns the loop's task and the apply marker
+    watch's stop event, or ``(None, None)``."""
+    if not fixer_loop.enabled():
+        return None, None
+    service_url = os.environ.get("FIXER_SERVICE_URL", "http://localhost:8080")
+    return fixer_loop.start(lambda: fixer_tick.tick_once(service_url, API_TOKEN))
+
+
 @app.get("/metrics")
 async def metrics() -> PlainTextResponse:
-    """Prometheus text. Empty unless the alert fixer is on in this pod."""
+    """Prometheus text. Empty unless the alert fixer or the issue fixer's
+    loop is on in this pod."""
     body = ""
     if alert_fixer_config.from_env().enabled:
         body = alert_fixer_metrics.render(alert_fixer_loop.latest(), time.time())
+    loop = fixer_loop.current()
+    if loop is not None:
+        body += loop.metrics()
     return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
 
