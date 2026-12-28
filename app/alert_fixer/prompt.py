@@ -6,6 +6,7 @@ reads the rule text from the repo itself.
 """
 import datetime
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -13,6 +14,8 @@ from collections.abc import Callable
 from app.alert_fixer import neighbours
 from app.alert_fixer.sources import sanitize_labels
 from app.alert_fixer.state import AlertRecord, HistoryEntry, PendingEscalation, Run, State
+
+log = logging.getLogger("alert_fixer")
 
 PROMPT_HISTORY = 3
 TITLE_MAX = 120
@@ -91,6 +94,14 @@ def build_prompt(state: State, run: Run,
                   if labels.get("namespace")}
     graph = neighbours.section(namespaces, fetch_graph, time.time() if now is None else now)
     graph_blocks = [graph.intro + "\n" + fenced(graph.data, "json")] if graph else []
+    # One line per run says whether the agent saw the graph, so its use can be
+    # judged from Loki without the full prompt (the run log keeps only its head).
+    if graph:
+        log.info("alert fixer: run %s neighbours section shown for %s",
+                 run.run_id, ",".join(sorted(namespaces)))
+    else:
+        log.info("alert fixer: run %s no neighbours section (alert namespaces: %s)",
+                 run.run_id, ",".join(sorted(namespaces)) or "none")
     return "\n\n".join([
         f"Alert fixer run {run.run_id}. Find and fix the root cause of each alert "
         "below, following your agent definition.",
