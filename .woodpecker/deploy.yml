@@ -7,15 +7,15 @@
 when:
   - event: manual
 
-steps:
-  - name: check-vars
-    image: alpine
-    commands:
-      - "[ -n \"$IMAGE_TAG\" ] || (echo 'IMAGE_TAG not set — refusing to deploy'; exit 1)"
+# No clone: the deploy step only runs kubectl against the cluster, so the
+# repo checkout (one pod per deploy) is never read.
+skip_clone: true
 
+steps:
   - name: deploy
     image: bitnami/kubectl:latest
     commands:
+      - "[ -n \"$IMAGE_TAG\" ] || (echo 'IMAGE_TAG not set — refusing to deploy'; exit 1)"
       - "kubectl -n claude-agent set image deployment/claude-agent-service claude-agent-service=${IMAGE_NAME}:${IMAGE_TAG} git-init=${IMAGE_NAME}:${IMAGE_TAG} seed-beads-agent=${IMAGE_NAME}:${IMAGE_TAG}"
       - "kubectl -n claude-agent rollout status deployment/claude-agent-service --timeout=300s"
       # claude-agent-restricted (infra stacks/claude-agent-service/restricted.tf)
