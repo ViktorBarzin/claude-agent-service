@@ -34,6 +34,9 @@ from app.fixer import config as fixer_config
 from app.fixer import receiver as fixer_receiver
 from app.fixer.runlog import RunLog
 
+# uvicorn configures only its own loggers; without this the root logger stays
+# at WARNING and every app log.info (alert fixer, forgejo hook, intake) is lost.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger(__name__)
 
 
