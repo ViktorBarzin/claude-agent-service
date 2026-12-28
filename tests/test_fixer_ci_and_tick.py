@@ -781,3 +781,22 @@ def test_the_verdict_clock_starts_when_the_commit_was_declared(monkeypatch, tmp_
     lines = tick.watch(f, StubTracker(f), StubDispatcher({"68a281700261": "vanished"}),
                        StubNotifier(), loop_config(), make_cfg())
     assert lines == ["infra#95: wait"]
+
+
+# --------------------------------------------------------------------------- #
+# Reaching the Kubernetes API from an Alpine pod.
+# --------------------------------------------------------------------------- #
+def test_the_api_server_is_reached_at_the_address_the_kubelet_gives(monkeypatch):
+    """Observed live on 2026-12-28: every read of the apply marker failed with
+    "Name does not resolve". kubernetes.default.svc has two dots, and with the
+    ndots:2 Kyverno sets, Alpine's musl tries it only as an absolute name."""
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "443")
+    assert ci.k8s_api() == "https://10.96.0.1:443"
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "fd00::1")
+    assert ci.k8s_api() == "https://[fd00::1]:443"
+
+
+def test_outside_a_pod_the_api_server_name_is_fully_qualified(monkeypatch):
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    assert ci.k8s_api() == "https://kubernetes.default.svc.cluster.local"

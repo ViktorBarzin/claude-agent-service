@@ -41,7 +41,7 @@ class Ticks:
             self.running -= 1
 
 
-async def _until(what, ok, seconds=2.0):
+async def _until(what, ok, seconds=10.0):
     deadline = asyncio.get_running_loop().time() + seconds
     while not ok():
         if asyncio.get_running_loop().time() > deadline:

@@ -66,8 +66,24 @@ INFRA_REPO = "viktor/infra"
 #: The last good apply, written by infra's scripts/ci-apply-marker.
 MARKER_NAMESPACE = "woodpecker"
 MARKER_NAME = "infra-last-applied"
-K8S_API = "https://kubernetes.default.svc"
 SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def k8s_api() -> str:
+    """The API server's address, from the env the kubelet sets, as client-go
+    reads it.
+
+    Not ``kubernetes.default.svc``: that name has two dots, and with the
+    ``ndots:2`` Kyverno puts on every pod, Alpine's musl resolver tries it only
+    as an absolute name, which does not resolve. Until 2026-12-28 every read of
+    the apply marker failed that way, so no infra fix got a CI verdict.
+    """
+    host = os.environ.get("KUBERNETES_SERVICE_HOST", "")
+    if not host:
+        return "https://kubernetes.default.svc.cluster.local"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"https://{host}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
 
 #: Commits the fixer has started a Run now for. On the persistent volume for the
 #: same reason as FORCE_RED_STATE: each tick is a fresh pod.
@@ -120,7 +136,7 @@ def read_apply_marker() -> dict[str, str] | None:
             token = fh.read().strip()
         context = ssl.create_default_context(cafile=os.path.join(SA_DIR, "ca.crt"))
         req = urllib.request.Request(
-            f"{K8S_API}/api/v1/namespaces/{MARKER_NAMESPACE}/configmaps/{MARKER_NAME}")
+            f"{k8s_api()}/api/v1/namespaces/{MARKER_NAMESPACE}/configmaps/{MARKER_NAME}")
         req.add_header("Authorization", f"Bearer {token}")
         with urllib.request.urlopen(req, timeout=20, context=context) as resp:
             data = json.loads(resp.read()).get("data")

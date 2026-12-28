@@ -40,6 +40,8 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 
+from app.fixer.ci import MARKER_NAME, MARKER_NAMESPACE, SA_DIR, k8s_api
+
 log = logging.getLogger("fixer.loop")
 
 ENV_ENABLED = "FIXER_LOOP_ENABLED"
@@ -58,10 +60,6 @@ IDLE_SWEEP_SECONDS = 60 * 60.0
 WATCH_SECONDS = 30 * 60
 RECONNECT_SECONDS = 30.0
 
-MARKER_NAMESPACE = "woodpecker"
-MARKER_NAME = "infra-last-applied"
-K8S_API = "https://kubernetes.default.svc"
-SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 
 def enabled() -> bool:
@@ -165,7 +163,7 @@ def _open_marker_watch() -> Iterable[bytes]:
         "timeoutSeconds": str(WATCH_SECONDS),
     })
     req = urllib.request.Request(
-        f"{K8S_API}/api/v1/namespaces/{MARKER_NAMESPACE}/configmaps?{query}")
+        f"{k8s_api()}/api/v1/namespaces/{MARKER_NAMESPACE}/configmaps?{query}")
     req.add_header("Authorization", f"Bearer {token}")
     resp = urllib.request.urlopen(req, timeout=WATCH_SECONDS + 60, context=context)
     return _lines(resp)
