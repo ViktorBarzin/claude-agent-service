@@ -27,3 +27,15 @@ steps:
       # runs the fixer's error playbook with a token that pushes only to app repos.
       - "kubectl -n claude-agent set image deployment/claude-agent-error-runner claude-agent-service=${IMAGE_NAME}:${IMAGE_TAG} git-init=${IMAGE_NAME}:${IMAGE_TAG}"
       - "kubectl -n claude-agent rollout status deployment/claude-agent-error-runner --timeout=300s"
+      # Four CronJobs run this image too: error-bridge here, and the infra
+      # stacks ci-pipeline-health and k8s-version-upgrade, which use it as
+      # their toolbox. Each gets the new tag once the Deployments have rolled
+      # out, so a run starts from a pinned image that each node pulls once
+      # (their stacks keep it as CI_SETS_IMAGE; this account's rights on the
+      # other two namespaces are ci_deploy_foreign_cronjobs in infra
+      # stacks/woodpecker/repo-accounts.tf). Before 2026-12-29 they pulled
+      # :latest at every start.
+      - "kubectl -n claude-agent set image cronjob/error-bridge bridge=${IMAGE_NAME}:${IMAGE_TAG}"
+      - "kubectl -n ci-pipeline-health set image cronjob/ci-pipeline-health sweep=${IMAGE_NAME}:${IMAGE_TAG}"
+      - "kubectl -n k8s-upgrade set image cronjob/k8s-version-check version-check=${IMAGE_NAME}:${IMAGE_TAG}"
+      - "kubectl -n k8s-upgrade set image cronjob/k8s-upgrade-nightly-report report=${IMAGE_NAME}:${IMAGE_TAG}"
