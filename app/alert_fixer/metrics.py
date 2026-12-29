@@ -3,7 +3,7 @@ from app.alert_fixer.state import State
 
 _STATES = ("queued", "running", "watching", "escalated")
 _RUN_RESULTS = ("completed", "failed", "lost")
-_ESCALATION_RESULTS = ("ok", "failed")
+_ESCALATION_RESULTS = ("ok", "failed", "expired")
 
 
 def _num(value: float | int | None) -> str:
@@ -35,7 +35,7 @@ def render(state: State | None, now: float) -> str:
         "# HELP alert_fixer_runs_total Runs that ended, by result.",
         "# TYPE alert_fixer_runs_total counter",
         *(f'alert_fixer_runs_total{{result="{r}"}} {s.runs_total.get(r, 0)}' for r in _RUN_RESULTS),
-        "# HELP alert_fixer_escalations_total Escalations sent over SSH, by result.",
+        "# HELP alert_fixer_escalations_total Escalation sends over SSH (ok, failed) and escalations dropped unsent (expired).",
         "# TYPE alert_fixer_escalations_total counter",
         *(f'alert_fixer_escalations_total{{result="{r}"}} {s.escalations_total.get(r, 0)}'
           for r in _ESCALATION_RESULTS),

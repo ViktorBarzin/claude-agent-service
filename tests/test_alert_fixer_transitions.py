@@ -481,7 +481,7 @@ def test_a_failed_silence_joins_the_runs_unsent_thread() -> None:
 def test_a_failed_escalation_stays_for_the_next_tick_and_is_counted() -> None:
     s = State(pending_escalations=[PendingEscalation("abcdefabcdef", {"A": "stuck"}, NOW)],
               records={"A": AlertRecord(alertname="A", state="escalated")})
-    s = escalation_failed(s, "abcdefabcdef")
+    s = escalation_failed(s, "abcdefabcdef", NOW)
     assert s.pending_escalations[0].attempts == 1
     assert s.escalations_total == {"failed": 1}
     s = escalation_sent(s, "abcdefabcdef", "link", NOW)
@@ -494,8 +494,21 @@ def test_a_failed_escalation_stays_for_the_next_tick_and_is_counted() -> None:
 def test_the_escalation_budget_counts_the_last_24_hours() -> None:
     s = State(escalations_sent_at=[NOW - DAY - 1, NOW - 60, NOW - 30])
     assert escalations_left(s, NOW) == ESCALATIONS_PER_DAY - 2
-    s = State(escalations_sent_at=[NOW - 3, NOW - 2, NOW - 1])
+    s = State(escalations_sent_at=[NOW - 1 - i for i in range(ESCALATIONS_PER_DAY)])
     assert escalations_left(s, NOW) == 0
+
+
+def test_an_escalation_saved_before_gone_at_existed_expires_6h_after_first_look() -> None:
+    old = AlertRecord(alertname="A", state="idle", absent_polls=3)  # gone_at unknown
+    silenced = AlertRecord(alertname="B", state="idle", absent_polls=0)  # firing, silenced
+    s = State(records={"A": old, "B": silenced},
+              pending_escalations=[PendingEscalation("aaaaaaaaaaaa", {"A": "stuck"}, NOW),
+                                   PendingEscalation("bbbbbbbbbbbb", {"B": "stuck"}, NOW)])
+    s = t.expire_escalations(s, NOW)
+    assert len(s.pending_escalations) == 2 and s.records["A"].gone_at == NOW
+    s = t.expire_escalations(s, NOW + 6 * 3600)
+    assert [e.escalation_id for e in s.pending_escalations] == ["bbbbbbbbbbbb"]
+    assert s.escalations_total == {"expired": 1}
 
 
 # ------------------------------------------------------------------ purity #

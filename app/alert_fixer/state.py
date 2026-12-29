@@ -7,7 +7,8 @@ mid-write leaves the previous state whole.
 
 The silences and escalations still to send live here too, not in memory: a
 verdict that asked for a silence is honoured after a restart, and an escalation
-that failed is retried on later ticks until the devvm takes it.
+that failed is retried on later ticks, with a growing wait, until the devvm
+takes it.
 
 Times are unix epoch seconds throughout.
 """
@@ -74,6 +75,9 @@ class AlertRecord:
     escalation_reason: str | None = None
     escalation_link: str | None = None
     silence_id: str | None = None
+    #: When it last went idle because it stopped firing; ``None`` while it
+    #: fires, and for a record saved before this field existed.
+    gone_at: float | None = None
 
 
 @dataclass
@@ -128,6 +132,10 @@ class State:
     #: When each escalation of the last 24 hours went out; the daily budget
     #: counts these.
     escalations_sent_at: list[float] = field(default_factory=list)
+    #: Sends in a row that failed; reset by the next send that works.
+    escalation_failures: int = 0
+    #: After a failed send, no escalation is sent before this time.
+    escalation_retry_at: float | None = None
     version: int = SCHEMA_VERSION
 
     def record(self, alertname: str) -> AlertRecord:
@@ -242,6 +250,7 @@ def _record(name: str, raw: object) -> AlertRecord:
         escalation_reason=_opt_str(d.get("escalation_reason"), f"{w}.escalation_reason"),
         escalation_link=_opt_str(d.get("escalation_link"), f"{w}.escalation_link"),
         silence_id=_opt_str(d.get("silence_id"), f"{w}.silence_id"),
+        gone_at=_opt_num(d.get("gone_at"), f"{w}.gone_at"),
     )
 
 
@@ -312,6 +321,8 @@ def from_json(raw: object) -> State:
         escalations_total=_counts(d.get("escalations_total"), "escalations_total"),
         escalations_sent_at=[_num(t, "escalations_sent_at") for t in
                              _list(d.get("escalations_sent_at"), "escalations_sent_at")],
+        escalation_failures=_int(d.get("escalation_failures"), "escalation_failures"),
+        escalation_retry_at=_opt_num(d.get("escalation_retry_at"), "escalation_retry_at"),
         version=version,
     )
 

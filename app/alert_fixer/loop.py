@@ -5,8 +5,10 @@ A tick reads the world, folds it into the state with the pure functions in
 
   1. the off list (last good copy kept) and one poll of the alert sources;
   2. the in-flight job, read from the runner's in-memory ``jobs``;
-  3. the silences waiting to be created, then the escalations waiting to be
-     sent, at most ``ESCALATIONS_PER_DAY`` in 24 hours;
+  3. the silences waiting to be created; the waiting escalations whose
+     alerts have all been gone 6 h are dropped, then the rest are sent, at
+     most ``ESCALATIONS_PER_DAY`` in 24 hours. The first failed send ends the
+     pass and holds sends for a doubling wait (4 min to 1 h);
   4. a save, then, when a run is due and the issue fixer does not hold infra,
      a new job through ``start_job``, and a second save.
 
@@ -42,8 +44,10 @@ from app.alert_fixer.transitions import (
     apply_job,
     apply_poll,
     escalation_failed,
+    escalation_retry_wait,
     escalation_sent,
     escalations_left,
+    expire_escalations,
     mark_started,
     needs_job,
     plan_batch,
@@ -160,6 +164,10 @@ async def _create_silences(state: State, cfg: AlertFixerConfig, ports: Ports, no
 
 
 async def _send_escalations(state: State, ports: Ports, now: float) -> State:
+    if state.pending_escalations and (wait := escalation_retry_wait(state, now)):
+        log.info("alert fixer: the last escalation failed; %d wait %ds more",
+                 len(state.pending_escalations), wait)
+        return state
     for esc in list(state.pending_escalations):
         if escalations_left(state, now) == 0:
             log.info("alert fixer: the day's escalations are used; %d wait",
@@ -169,9 +177,10 @@ async def _send_escalations(state: State, ports: Ports, now: float) -> State:
         try:
             link = await asyncio.to_thread(ports.escalate, payload)
         except Exception as exc:
-            log.warning("alert fixer: escalation %s not sent: %s", esc.escalation_id, exc)
-            state = escalation_failed(state, esc.escalation_id)
-            continue
+            state = escalation_failed(state, esc.escalation_id, now)
+            log.warning("alert fixer: escalation %s not sent, sends wait %ds: %s",
+                        esc.escalation_id, escalation_retry_wait(state, now), exc)
+            break
         log.info("alert fixer: escalated %s as %s", ",".join(esc.reasons), link)
         state = escalation_sent(state, esc.escalation_id, link, now)
     return state
@@ -189,6 +198,7 @@ async def tick(state: State, cfg: AlertFixerConfig, ports: Ports) -> State:
         state = apply_job(state, observe(ports.jobs.lookup(state.run.job_id)), now)
 
     state = await _create_silences(state, cfg, ports, now)
+    state = expire_escalations(state, now)
     held = ports.held()
     if held:
         log.info("alert fixer: disk breaker open (%s); no escalation and no run",

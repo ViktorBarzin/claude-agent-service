@@ -23,6 +23,8 @@ The rules, from the plan's table:
     8 days); ``silenced`` gets a checked silence and is watched until it ends;
     ``cleared`` waits 6 h and ``deferred`` 30 min before running again;
     ``stuck`` escalates. A missing verdict is ``deferred``.
+  * **Expire**: a waiting escalation whose alertnames have all been gone
+    (idle) for 6 h is dropped unsent.
   * **Escalate**: ``stuck``; the second fix or silence in a row that did not
     hold; 3 ``cleared`` or ``deferred`` in 24 h; 2 failed runs in a row; a
     refused silence.
@@ -49,11 +51,19 @@ GONE_AFTER_POLLS = 3
 BATCH_MAX = 10
 DEFAULT_WATCH_SECONDS = 2 * 3600
 MAX_WATCH_SECONDS = 8 * 86400
-#: Each escalation opens an Opus thread on the devvm. On 2026-12-12 the
-#: fixer opened 8 in one day while the devvm's disk was saturated, and the
-#: threads added to the load. Past this budget, escalations wait their turn.
-ESCALATIONS_PER_DAY = 3
+#: Each escalation opens an Opus thread on the devvm. A budget of 3 (set
+#: 2026-12-12, when 8 threads in one day added to a saturated disk) let the
+#: queue grow by 10 to 25 a day; Viktor raised it to 20 on 2026-12-29
+#: (infra#372). The disk breaker still holds sends while the disk is busy.
+ESCALATIONS_PER_DAY = 20
 ESCALATION_WINDOW_SECONDS = 86400
+#: A waiting escalation whose alertnames have all stopped firing for this
+#: long is dropped unsent, counted as ``expired`` (Viktor, 2026-12-29).
+ESCALATION_EXPIRY_SECONDS = 6 * 3600
+#: After a failed send, the next waits 4 min, doubling up to 1 h. A failure
+#: is the devvm or t3, not one payload, so the whole outbox waits.
+ESCALATION_RETRY_BASE_SECONDS = 4 * 60
+ESCALATION_RETRY_MAX_SECONDS = 3600
 DEFERRED_BACKOFF_SECONDS = 30 * 60
 CLEARED_BACKOFF_SECONDS = 6 * 3600
 REPEAT_WINDOW_SECONDS = 86400
@@ -143,6 +153,7 @@ def _fires(s: State, rec: AlertRecord, fingerprints: list[str], escalation_id: s
     rec.watch_until = None
     rec.watch_kind = None
     rec.first_seen = now
+    rec.gone_at = None
     rec.fingerprints = list(fingerprints)
     rec.failed_runs = 0
     rec.escalation_reason = None
@@ -153,7 +164,7 @@ def _fires(s: State, rec: AlertRecord, fingerprints: list[str], escalation_id: s
         _queue(rec)
 
 
-def _gone(rec: AlertRecord) -> None:
+def _gone(rec: AlertRecord, now: float) -> None:
     """Back to idle. A watch in progress is kept: firing again before it ends
     means the fix or silence did not hold."""
     if rec.state != "watching":
@@ -169,6 +180,7 @@ def _gone(rec: AlertRecord) -> None:
     rec.escalation_reason = None
     rec.escalation_link = None
     rec.silence_id = None
+    rec.gone_at = now
 
 
 # ------------------------------------------------------------------ poll #
@@ -217,7 +229,7 @@ def apply_poll(state: State, poll: Poll | None, now: float, escalation_id: str) 
         rec.eligible = False
         rec.absent_polls = min(GONE_AFTER_POLLS, rec.absent_polls + 1)
         if rec.absent_polls >= GONE_AFTER_POLLS and rec.state not in ("idle", "running"):
-            _gone(rec)
+            _gone(rec, now)
     return s
 
 
@@ -407,8 +419,46 @@ def escalations_left(state: State, now: float) -> int:
     return max(0, ESCALATIONS_PER_DAY - recent)
 
 
+def escalation_retry_wait(state: State, now: float) -> float:
+    """Seconds until the next send may be tried; 0 when it may be tried now."""
+    if state.escalation_retry_at is None:
+        return 0.0
+    return max(0.0, state.escalation_retry_at - now)
+
+
+def expire_escalations(state: State, now: float) -> State:
+    """Drop each waiting escalation whose alertnames have all been gone for
+    ``ESCALATION_EXPIRY_SECONDS``.
+
+    A record that went idle before ``gone_at`` existed has no time: it is
+    stamped ``now`` here, so its escalation expires 6 h after this first look.
+    """
+    if not state.pending_escalations:
+        return state
+    s = copy.deepcopy(state)
+    kept = []
+    for esc in s.pending_escalations:
+        recs = [s.records.get(name) for name in esc.reasons]
+        gone = [r for r in recs if r is not None and r.state == "idle"
+                and r.absent_polls >= GONE_AFTER_POLLS]
+        if not recs or len(gone) < len(recs):
+            kept.append(esc)
+            continue
+        for r in gone:
+            if r.gone_at is None:
+                r.gone_at = now
+        if all(now - (r.gone_at or now) >= ESCALATION_EXPIRY_SECONDS for r in gone):
+            _count(s.escalations_total, "expired")
+        else:
+            kept.append(esc)
+    s.pending_escalations = kept
+    return s
+
+
 def escalation_sent(state: State, escalation_id: str, link: str, now: float) -> State:
     s = copy.deepcopy(state)
+    s.escalation_failures = 0
+    s.escalation_retry_at = None
     esc = next((e for e in s.pending_escalations if e.escalation_id == escalation_id), None)
     if esc is None:
         return s
@@ -423,12 +473,17 @@ def escalation_sent(state: State, escalation_id: str, link: str, now: float) -> 
     return s
 
 
-def escalation_failed(state: State, escalation_id: str) -> State:
+def escalation_failed(state: State, escalation_id: str, now: float) -> State:
+    """A send failed: count it and hold every send for a doubling wait."""
     s = copy.deepcopy(state)
     for esc in s.pending_escalations:
         if esc.escalation_id == escalation_id:
             esc.attempts += 1
     _count(s.escalations_total, "failed")
+    wait = min(ESCALATION_RETRY_BASE_SECONDS * 2 ** min(s.escalation_failures, 10),
+               ESCALATION_RETRY_MAX_SECONDS)
+    s.escalation_failures += 1
+    s.escalation_retry_at = now + wait
     return s
 
 
