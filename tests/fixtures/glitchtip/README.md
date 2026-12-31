@@ -16,3 +16,9 @@ or an outage issue.
 Replace them with live captures once a read-only GlitchTip token exists:
 `GET /api/0/projects/viktor/<slug>/issues/?query=is:unresolved&environment=production&sort=-last_seen&limit=100`
 and `GET /api/0/organizations/viktor/issues-stats/?groups=<id>&statsPeriod=24h`.
+
+`project_alerts.json` is `GET /api/0/projects/viktor/<slug>/alerts/` as a token
+with `project:write` sees it (`ProjectAlertSchema` in
+`/code/apps/alerts/schema.py`, full recipient URLs): a person's uptime alert to
+email, and the bridge's burst alert with a stale quantity and webhook. The
+webhook is a placeholder, never the real #alerts one.

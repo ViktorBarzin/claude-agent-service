@@ -11,6 +11,11 @@ link by reading the markers in issues ``error-bot`` created, because Forgejo is
 where the issue's state lives and a marker cannot point at the wrong issue; a
 note that failed to write therefore costs nothing but the note.
 
+**Burst alerts**: every run also makes sure each server project has the
+bridge's GlitchTip alert to Slack #alerts (:mod:`app.error_bridge.alerts`).
+Without ``ERROR_BRIDGE_SLACK_WEBHOOK_URL`` that step fails the run and the
+filing still happens.
+
 **Dry run** (``ERROR_BRIDGE_DRY_RUN=true``) reads everything and writes nothing:
 no issue, label, comment or note. Each line it prints is one thing a live run
 would do.
@@ -21,7 +26,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from app.error_bridge import rules
+from app.error_bridge import alerts, rules
 from app.error_bridge.config import BridgeConfig
 from app.error_bridge.glitchtip import ErrorRecord, GlitchTipClient, parse_time
 from app.fixer.forgejo import ForgejoClient
@@ -168,7 +173,38 @@ def run(cfg: BridgeConfig, glitchtip: GlitchTipClient, forgejo: BridgeForgejo,
         except Exception as exc:  # the next action may still succeed
             out.failures += 1
             log.warning("error bridge: Error %s: %s", action.candidate.error.id, exc)
+    sync_alerts(cfg, glitchtip, out)
     return out
+
+
+def sync_alerts(cfg: BridgeConfig, glitchtip: GlitchTipClient, out: Outcome) -> None:
+    """Give every server project the bridge's burst alert, as it should be."""
+    if not cfg.slack_webhook:
+        out.failures += 1
+        log.error("error bridge: ERROR_BRIDGE_SLACK_WEBHOOK_URL is not set; "
+                  "burst alerts not checked")
+        return
+    for route in cfg.routes:
+        if route.kind != rules.KIND_SERVER:
+            continue
+        try:
+            change = alerts.decide(glitchtip.project_alerts(route.project),
+                                   cfg.slack_webhook, cfg.environment)
+            if change is None:
+                continue
+            verb = "create-alert" if isinstance(change, alerts.Create) else "update-alert"
+            extra = {"alert": change.alert_id} if isinstance(change, alerts.Update) else {}
+            out.lines.append(json.dumps({"action": verb, "project": route.project,
+                                         "name": alerts.NAME, **extra}, sort_keys=True))
+            if cfg.dry_run:
+                continue
+            if isinstance(change, alerts.Create):
+                glitchtip.create_alert(route.project, change.payload)
+            else:
+                glitchtip.update_alert(route.project, change.alert_id, change.payload)
+        except Exception as exc:  # one project must not stop the others
+            out.failures += 1
+            log.warning("error bridge: burst alert on %s: %s", route.project, exc)
 
 
 def _line(verb: str, candidate: rules.Candidate, **extra: object) -> str:

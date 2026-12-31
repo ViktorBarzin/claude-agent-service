@@ -1,0 +1,24 @@
+[
+  {
+    "id": 41,
+    "name": "",
+    "timespanMinutes": 1,
+    "quantity": 1,
+    "uptime": true,
+    "environments": [],
+    "alertRecipients": [
+      {"id": 57, "recipientType": "email", "url": "", "config": {}, "tagsToAdd": []}
+    ]
+  },
+  {
+    "id": 42,
+    "name": "error-bridge burst",
+    "timespanMinutes": 10,
+    "quantity": 3,
+    "uptime": false,
+    "environments": ["production"],
+    "alertRecipients": [
+      {"id": 58, "recipientType": "slack", "url": "https://hooks.slack.test/services/T0/B0/old", "config": {}, "tagsToAdd": []}
+    ]
+  }
+]

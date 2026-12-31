@@ -1,4 +1,4 @@
-"""GlitchTip's API, the part the Error bridge reads and the one write it makes.
+"""GlitchTip's API, the part the Error bridge reads and the writes it makes.
 
 GlitchTip 7 speaks the Sentry web API under ``/api/0/``. The bridge needs four
 calls, all checked against the GlitchTip source in the pod
@@ -12,6 +12,10 @@ calls, all checked against the GlitchTip source in the pod
     is the total count again, not a count of people, so it is not read;
   * ``POST issues/<id>/comments/`` with ``{"data": {"text": ...}}`` adds a note
     on the Error, which is where the bridge records the Forgejo issue.
+
+It also lists, creates and updates a project's alerts
+(``projects/<org>/<project>/alerts/``, ``/code/apps/alerts/api.py``); what it
+writes there is :mod:`app.error_bridge.alerts`.
 
 Transport is injected, as in :mod:`app.fixer.forgejo`: production uses stdlib
 ``urllib``, the tests replay saved responses.
@@ -104,7 +108,8 @@ def parse_error(raw: dict, project: str) -> ErrorRecord:
 
 
 class GlitchTipClient:
-    """Read the Errors of one GlitchTip organization, and comment on them."""
+    """Read the Errors of one GlitchTip organization, comment on them, and keep
+    its projects' alerts."""
 
     def __init__(self, base_url: str, token: str, org: str,
                  transport: Transport | None = None) -> None:
@@ -158,10 +163,30 @@ class GlitchTipClient:
 
     def add_comment(self, error_id: int, text: str) -> None:
         """Add a note on the Error."""
-        url = f"{self._base}/api/0/issues/{error_id}/comments/"
-        status, _, _ = self._send("POST", url, {"data": {"text": text}})
+        self._write("POST", f"{self._base}/api/0/issues/{error_id}/comments/",
+                    {"data": {"text": text}})
+
+
+    def _alerts_url(self, project: str) -> str:
+        return f"{self._base}/api/0/projects/{self._org}/{urllib.parse.quote(project)}/alerts/"
+
+    def _write(self, method: str, url: str, body: dict) -> None:
+        status, _, _ = self._send(method, url, body)
         if status >= 400:
-            raise GlitchTipError(f"glitchtip POST {url} -> HTTP {status}")
+            raise GlitchTipError(f"glitchtip {method} {url} -> HTTP {status}")
+
+    def project_alerts(self, project: str) -> list[dict]:
+        """The project's alerts, as GlitchTip serves them."""
+        data, _ = self._get(self._alerts_url(project))
+        if not isinstance(data, list):
+            raise GlitchTipError(f"glitchtip: {project} alerts is not a list")
+        return data
+
+    def create_alert(self, project: str, body: dict) -> None:
+        self._write("POST", self._alerts_url(project), body)
+
+    def update_alert(self, project: str, alert_id: int, body: dict) -> None:
+        self._write("PUT", f"{self._alerts_url(project)}{int(alert_id)}/", body)
 
 
 def _next_url(headers: dict[str, str]) -> str | None:

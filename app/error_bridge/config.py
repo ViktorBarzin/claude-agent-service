@@ -24,6 +24,8 @@ ENV_FORGEJO_API = "FIXER_FORGEJO_API"
 ENV_FORGEJO_WEB = "FIXER_FORGEJO_WEB"
 ENV_FORGEJO_TOKEN = "ERROR_BOT_FORGEJO_TOKEN"
 ENV_BOT_LOGIN = "FIXER_ERROR_BOT"
+#: The Slack incoming webhook of #alerts, which the burst alerts post to.
+ENV_SLACK_WEBHOOK = "ERROR_BRIDGE_SLACK_WEBHOOK_URL"
 
 DEFAULT_CONFIG = Path(__file__).with_name("projects.json")
 DEFAULT_GLITCHTIP_URL = "https://glitchtip.viktorbarzin.me"
@@ -51,6 +53,7 @@ class BridgeConfig:
     forgejo_web: str = DEFAULT_FORGEJO_WEB
     forgejo_token: str = ""
     bot_login: str = DEFAULT_BOT_LOGIN
+    slack_webhook: str = ""
     dry_run: bool = False
 
     def issue_url(self, repo: str, number: int) -> str:
@@ -145,5 +148,6 @@ def load(env: Mapping[str, str] | None = None) -> BridgeConfig:
         forgejo_web=text(ENV_FORGEJO_WEB, DEFAULT_FORGEJO_WEB),
         forgejo_token=text(ENV_FORGEJO_TOKEN),
         bot_login=text(ENV_BOT_LOGIN, DEFAULT_BOT_LOGIN),
+        slack_webhook=text(ENV_SLACK_WEBHOOK),
         dry_run=text(ENV_DRY_RUN).lower() in _TRUE,
     )

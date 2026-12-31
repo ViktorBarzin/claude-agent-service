@@ -147,8 +147,16 @@ each unresolved production Error with 3 or more events in 24 hours as a Forgejo
 issue, at most 10 a run, busiest first. A server Error goes to the app's repo as
 `error`; a web Error as `error-web` + `needs-approval`; an **outage Error** (a
 shared dependency refused or failed to resolve) goes to `viktor/infra` as
-`broken`, with structured fields only. It files as `error-bot`.
+`broken`, with structured fields only. It files as `error-bot`. Each run it
+also keeps the **burst alert** on every server project.
 _Avoid_: "sync", "importer" (it decides what to file; it does not mirror).
+
+**Burst alert**:
+The one GlitchTip alert the Error bridge owns on each server project, named
+`error-bridge burst`: 5 or more production events in 10 minutes posts to Slack
+#alerts (`app/error_bridge/alerts.py`). The bridge creates it when missing and
+corrects it when it drifts; other alerts on the project are left alone. Web
+projects get none.
 
 **Error link**:
 The tie between an Error and its issue: the marker

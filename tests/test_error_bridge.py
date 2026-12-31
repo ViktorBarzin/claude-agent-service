@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from app.error_bridge import bridge, rules
+from app.error_bridge import alerts, bridge, rules
 from app.error_bridge.config import ConfigError, load, parse
 from app.error_bridge.glitchtip import ErrorRecord, GlitchTipClient, GlitchTipError
 from app.fixer.forgejo import ForgejoClient
@@ -19,6 +19,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "glitchtip"
 NOW = datetime.datetime(2026, 12, 3, 12, 0, tzinfo=datetime.timezone.utc)
 GT = "http://glitchtip.test"
 FJ = "https://forgejo.test/api/v1"
+WEBHOOK = "https://hooks.slack.test/services/T0/B0/alerts"
 
 
 def fixture(name: str):
@@ -31,8 +32,10 @@ def fixture(name: str):
 class FakeGlitchTip:
     """Serves the saved responses; records every request."""
 
-    def __init__(self, pages=None, stats=None, fail=()):
+    def __init__(self, pages=None, stats=None, fail=(), alerts_by_project=None):
         self.calls: list[tuple[str, str, dict | None]] = []
+        #: slug -> its alerts. Unlisted projects already have the burst alert.
+        self.alerts = alerts_by_project or {}
         self.pages = pages if pages is not None else {
             "health-server": [(fixture("issues_health-server.json"), "")],
             "tripit": [(fixture("issues_tripit.json"), "")],
@@ -44,6 +47,13 @@ class FakeGlitchTip:
     def __call__(self, method, url, body):
         self.calls.append((method, url, body))
         path, _, query = url[len(GT):].partition("?")
+        m = re.fullmatch(r"/api/0/projects/viktor/([^/]+)/alerts/(?:(\d+)/)?", path)
+        if m:
+            if method == "GET":
+                current = self.alerts.get(m.group(1), [{"id": 1, **alerts.payload(
+                    WEBHOOK, "production")}])
+                return 200, {}, json.dumps(current).encode()
+            return (201 if method == "POST" else 200), {}, json.dumps(body).encode()
         if method == "POST":
             return 201, {}, json.dumps(fixture("comment_created.json")).encode()
         m = re.fullmatch(r"/api/0/projects/viktor/([^/]+)/issues/", path)
@@ -112,7 +122,8 @@ def config(**overrides):
     base = dict(org=org, environment=environment, routes=routes, rules=rule,
                 glitchtip_url=GT, glitchtip_web="https://glitchtip.viktorbarzin.me",
                 glitchtip_token="gt", forgejo_api=FJ, forgejo_web="https://forgejo.test",
-                forgejo_token="fj", bot_login="error-bot", dry_run=False)
+                forgejo_token="fj", bot_login="error-bot", slack_webhook=WEBHOOK,
+                dry_run=False)
     base.update(overrides)
     return BridgeConfig(**base)
 
@@ -410,7 +421,7 @@ def test_a_live_run_files_links_and_creates_missing_labels():
     label_posts = [b["name"] for m, p, b in fj.writes() if p == "/repos/viktor/health/labels"]
     assert {"error", "agent-in-progress", "approved", "needs-approval"} <= set(label_posts)
     assert not [p for m, p, b in fj.writes() if p == "/repos/viktor/infra/labels"]
-    notes = [(u, b["data"]["text"]) for m, u, b in gt.writes()]
+    notes = [(u, b["data"]["text"]) for m, u, b in gt.writes() if "/comments/" in u]
     assert any(u.endswith("/issues/3102/comments/") and "forgejo.test/viktor/health/issues/"
                in t for u, t in notes)
 
@@ -468,3 +479,75 @@ def test_a_quiet_day_reads_glitchtip_and_nothing_else():
     gt = FakeGlitchTip(pages={})
     outcome, _, fj = run(config(), gt=gt)
     assert outcome.lines == [] and fj.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# Burst alerts.
+# --------------------------------------------------------------------------- #
+SERVER_SLUGS = [r.project for r in config().routes if r.kind == rules.KIND_SERVER]
+
+
+def test_a_project_without_the_burst_alert_gets_one():
+    change = alerts.decide([], WEBHOOK, "production")
+    assert change == alerts.Create({
+        "name": "error-bridge burst", "quantity": 5, "timespanMinutes": 10,
+        "uptime": False, "environments": ["production"],
+        "alertRecipients": [{"recipientType": "slack", "url": WEBHOOK}]})
+
+
+def test_a_burst_alert_as_it_should_be_is_left_alone():
+    existing = [*fixture("project_alerts.json")[:1],
+                {"id": 42, **alerts.payload(WEBHOOK, "production")}]
+    assert alerts.decide(existing, WEBHOOK, "production") is None
+
+
+@pytest.mark.parametrize("field, value", [
+    ("quantity", 3), ("timespanMinutes", 60), ("environments", []),
+    ("alertRecipients", [{"recipientType": "webhook", "url": WEBHOOK}]),
+    ("alertRecipients", [{"recipientType": "slack", "url": WEBHOOK},
+                         {"recipientType": "email", "url": ""}]),
+])
+def test_a_burst_alert_that_drifted_is_put_back(field, value):
+    alert = {"id": 42, **alerts.payload(WEBHOOK, "production"), field: value}
+    assert alerts.decide([alert], WEBHOOK, "production") == alerts.Update(
+        42, alerts.payload(WEBHOOK, "production"))
+
+
+def test_a_live_run_gives_each_server_project_the_burst_alert_and_web_projects_none():
+    gt = FakeGlitchTip(pages={}, alerts_by_project={slug: [] for slug in SERVER_SLUGS})
+    outcome, _, _ = run(config(), gt=gt)
+    assert outcome.failures == 0
+    posts = {u[len(GT):]: b for m, u, b in gt.writes()}
+    assert set(posts) == {f"/api/0/projects/viktor/{s}/alerts/" for s in SERVER_SLUGS}
+    assert all(b == alerts.payload(WEBHOOK, "production") for b in posts.values())
+    read = {u[len(GT):] for m, u, b in gt.calls if u.endswith("/alerts/")}
+    assert "/api/0/projects/viktor/tripit/alerts/" not in read
+
+
+def test_only_the_bridges_own_alert_is_corrected():
+    gt = FakeGlitchTip(pages={}, alerts_by_project={"health-server":
+                                                    fixture("project_alerts.json")})
+    outcome, _, _ = run(config(), gt=gt)
+    assert gt.writes() == [("PUT", f"{GT}/api/0/projects/viktor/health-server/alerts/42/",
+                            alerts.payload(WEBHOOK, "production"))]
+    assert actions(outcome, "update-alert") == [
+        {"action": "update-alert", "project": "health-server", "alert": 42,
+         "name": "error-bridge burst"}]
+
+
+def test_a_dry_run_says_which_alerts_it_would_write_and_writes_none():
+    gt = FakeGlitchTip(pages={}, alerts_by_project={"tv-server": []})
+    outcome, _, _ = run(config(dry_run=True), gt=gt)
+    assert [a["project"] for a in actions(outcome, "create-alert")] == ["tv-server"]
+    assert gt.writes() == []
+
+
+def test_without_the_webhook_the_run_fails_but_still_files():
+    outcome, gt, _ = run(config(slack_webhook=""))
+    assert outcome.failures == 1
+    assert len(actions(outcome, "file")) == 3
+    assert not [u for m, u, b in gt.calls if "/alerts/" in u]
+
+
+def test_the_environment_names_the_webhook(tmp_path):
+    assert load({"ERROR_BRIDGE_SLACK_WEBHOOK_URL": WEBHOOK}).slack_webhook == WEBHOOK
