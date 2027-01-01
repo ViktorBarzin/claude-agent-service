@@ -39,3 +39,10 @@ steps:
       - "kubectl -n ci-pipeline-health set image cronjob/ci-pipeline-health sweep=${IMAGE_NAME}:${IMAGE_TAG}"
       - "kubectl -n k8s-upgrade set image cronjob/k8s-version-check version-check=${IMAGE_NAME}:${IMAGE_TAG}"
       - "kubectl -n k8s-upgrade set image cronjob/k8s-upgrade-nightly-report report=${IMAGE_NAME}:${IMAGE_TAG}"
+      # claude-breakglass (infra stacks/claude-breakglass) runs this image with
+      # the breakglass entrypoint. It gets each new tag too, so it runs a
+      # pinned image instead of :latest pulled at every start (until
+      # 2027-01-01). This account may get and patch only that Deployment
+      # there (ci_deploy_foreign_deployments in infra
+      # stacks/woodpecker/repo-accounts.tf), so no rollout wait.
+      - "kubectl -n claude-breakglass set image deployment/claude-breakglass claude-breakglass=${IMAGE_NAME}:${IMAGE_TAG} seed-agent=${IMAGE_NAME}:${IMAGE_TAG}"
